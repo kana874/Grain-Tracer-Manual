@@ -8,10 +8,10 @@ const u=(v,o)=>v.getUint32(o,true),i=(v,o)=>v.getInt32(o,true);
 function offset(v,o){const n=Number(v.getBigUint64(o,true));if(!Number.isSafeInteger(n))fail("ファイルオフセットが大きすぎます");return n}
 function magic(v,o,s){return [...s].every((c,k)=>v.getUint8(o+k)===c.charCodeAt(0))}
 export function discoverVsi(files){
- const a=[...files].map(file=>({file,path:(file.webkitRelativePath||file.name).replaceAll("\\","/")}));
+ const a=[...files].map(file=>({file,path:(file.webkitRelativePath||file.name).replaceAll("\\","/").normalize("NFC")}));
  return a.filter(x=>/\.vsi$/i.test(x.path)).map(v=>{
- const folder=v.path.replace(/[^/]+$/, "")+"_"+v.file.name.replace(/\.vsi$/i,"")+"_/";
- const stacks=a.filter(e=>e.path.toLowerCase().startsWith(folder.toLowerCase())&&/^stack\d+\/frame_t(?:_\d+)?\.ets$/i.test(e.path.slice(folder.length))).map(e=>({file:e.file,path:e.path,stack:Number(e.path.slice(folder.length).match(/^stack(\d+)/i)[1])})).sort((a,b)=>b.file.size-a.file.size);
+ const folder=v.path.replace(/[^/]+$/, "")+"_"+v.file.name.normalize("NFC").replace(/\.vsi$/i,"")+"_/";
+ const stacks=a.filter(e=>e.path.toLowerCase().startsWith(folder.toLowerCase())&&/^stack\d+\/[^/]+\.ets$/i.test(e.path.slice(folder.length))).map(e=>({file:e.file,path:e.path,stack:Number(e.path.slice(folder.length).match(/^stack(\d+)/i)[1])})).sort((a,b)=>b.file.size-a.file.size);
  return {...v,stacks};
  });
 }

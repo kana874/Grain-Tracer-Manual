@@ -1,12 +1,12 @@
 import {parseBmpHeader,decodeBmpPreview,computePreviewSize,decodeBmpRegion} from "./bmp.js";
-import {discoverVsi,readVsiMeta,parseEts,decodeEtsRegion,closeEts} from "./vsi.js";
+import {discoverVsi,readVsiMeta,parseEts,decodeEtsRegion,closeEts} from "./vsi.js?v=0.2.1";
 import {saveAutosave,loadAutosave} from "./storage.js";
 import {fingerprintSource} from "./fingerprint.js";
 const $=id=>document.getElementById(id), canvas=$("view"), ctx=canvas.getContext("2d");
 let ets=null,vsiChoices=[];
 let bmpFile=null,bmpHeader=null,detail=null,detailKey='',detailTimer=0,detailAbort=null;
 let source=null, preview=null, strokes=[], undo=[], redo=[], tool="free", draft=null, drag=null, cursor=null, zoom=1, ox=0, oy=0, cssW=1,cssH=1,dpr=1, generation=0, timer=0, frame=0, loading=false;
-const status=s=>$("status").textContent=s, clamp=(v,a,b)=>Math.max(a,Math.min(b,v)), dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+const status=s=>{ $("status").textContent=s; $("notice").textContent=s; $("notice").classList.toggle("error",/失敗|エラー|見つかりません|未対応/.test(s)); if(!source)$("empty").textContent=s; }, clamp=(v,a,b)=>Math.max(a,Math.min(b,v)), dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
 const style=()=>({color:$("color").value,width:clamp(Number($("width").value)||1,1,100)});
 const point=e=>{const r=canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top}};
 const world=p=>({x:clamp((p.x-ox)/zoom,0,source.width),y:clamp((p.y-oy)/zoom,0,source.height)});
@@ -27,7 +27,7 @@ function requestDetail(){
 }
 function render(){frame=0;ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,cssW,cssH);if(!source||!preview)return;ctx.save();ctx.translate(ox,oy);ctx.scale(zoom,zoom);ctx.beginPath();ctx.rect(0,0,source.width,source.height);ctx.clip();ctx.globalAlpha=+$("opacity").value/100;ctx.imageSmoothingEnabled=zoom<1;ctx.drawImage(preview,0,0,source.width,source.height);if(detail){ctx.clearRect(detail.x,detail.y,detail.width,detail.height);ctx.drawImage(detail.canvas,detail.x,detail.y,detail.width,detail.height);}ctx.globalAlpha=+$("alpha").value/100;if($("show").checked){for(const s of strokes)path(ctx,s);if(draft){path(ctx,draft);if(tool==="poly"&&cursor){ctx.setLineDash([5/zoom,4/zoom]);path(ctx,{...draft,points:[draft.points.at(-1),snap(world(cursor))]});ctx.setLineDash([])}}}ctx.restore();$("info").textContent=source.width.toLocaleString()+" × "+source.height.toLocaleString()+" px ｜ "+Math.round(zoom*100)+"% ｜ "+strokes.length+" 本"+(detail?(ets?" ｜ ETS L"+detail.level:" ｜ BMP詳細表示"):"");requestDetail()}
 function draw(){if(!frame)frame=requestAnimationFrame(render)}
-function controls(){for(const id of ["save","svg","png","mask","fit","actual"])$(id).disabled=!source||loading;$("undo").disabled=!undo.length||loading;$("redo").disabled=!redo.length||loading;$("finish").disabled=!draft||tool!=="poly"||loading;draw()}
+function controls(){for(const id of ["image","vsiFolder","etsFile","project"])$(id).disabled=loading;$("vsiChoice").disabled=loading||!vsiChoices.length;$("openVsi").disabled=loading||!vsiChoices.length||$("vsiChoice").value==="";for(const id of ["save","svg","png","mask","fit","actual"])$(id).disabled=!source||loading;$("undo").disabled=!undo.length||loading;$("redo").disabled=!redo.length||loading;$("finish").disabled=!draft||tool!=="poly"||loading;draw()}
 function fit(){if(!source)return;zoom=Math.min(cssW/source.width,cssH/source.height)*.96;ox=(cssW-source.width*zoom)/2;oy=(cssH-source.height*zoom)/2;draw()}
 function resize(){const r=canvas.getBoundingClientRect(),oldW=cssW,oldH=cssH;cssW=Math.max(1,r.width);cssH=Math.max(1,r.height);dpr=Math.min(devicePixelRatio||1,2);canvas.width=Math.round(cssW*dpr);canvas.height=Math.round(cssH*dpr);ox+=(cssW-oldW)/2;oy+=(cssH-oldH)/2;draw()}
 new ResizeObserver(resize).observe(canvas);
@@ -69,20 +69,32 @@ async function openVsi(choice){
   status((restored?"自動保存から復元: ":"ETS読込完了: ")+choice.label+" ｜ "+["非圧縮","","JPEG","JPEG 2000"][ets.compression]+" ｜ "+(ets.sizeSource==="tile-grid"?"寸法はタイル範囲（推定）":"画像寸法取得済み")+(ets.originKnown?"":"・原点未検証")+" ｜ 校正未取得");
  }catch(e){closeEts(candidate);status("VSI読込失敗: "+e.message)}finally{loading=false;controls()}
 }
-function setVsiChoices(choices){
+function setVsiChoices(choices,summary){
  vsiChoices=choices;const select=$("vsiChoice");select.replaceChildren(new Option("VSI/ETS画像を選択",""));
  choices.forEach((c,i)=>select.add(new Option(c.label+" ("+(c.file.size/1048576).toFixed(1)+" MiB)",String(i))));
- select.disabled=!choices.length;
- if(choices.length===1){select.value="0";openVsi(choices[0])}
- else status(choices.length?choices.length+" 件のETS画像を検出しました。リストから選択してください。":"対応するVSI/ETSの組が見つかりません");
+ $("detected").textContent=summary;
+ if(choices.length){select.value="0";controls();status(summary+" ｜ 先頭の画像を開きます");return openVsi(choices[0])}
+ controls();status(summary+" ｜ 対応する画像が見つかりません。VSIとETSを含む親フォルダを選択してください。");
 }
-$("vsiFolder").onchange=e=>{if(loading)return;const files=[...e.target.files];e.target.value="";const sets=discoverVsi(files);
- const choices=sets.flatMap(v=>v.stacks.map(s=>({...s,vsi:v.file,label:v.file.name+" / stack"+s.stack+" / "+s.file.name})));setVsiChoices(choices)};
-$("etsFile").onchange=e=>{if(loading)return;const file=e.target.files[0];e.target.value="";if(file)setVsiChoices([{file,label:file.name,stack:null}])};
-$("vsiChoice").onchange=e=>{if(e.target.value!=="")openVsi(vsiChoices[Number(e.target.value)])};
+$("vsiFolder").onchange=async e=>{
+ const files=Array.from(e.target.files||[]);e.target.value="";if(loading)return;
+ try{
+  const etsFiles=files.filter(f=>/\.ets$/i.test(f.name)),vsiFiles=files.filter(f=>/\.vsi$/i.test(f.name));
+  const summary="検出: VSI "+vsiFiles.length+" 件 / ETS "+etsFiles.length+" 件";
+  status(summary+" ｜ 関連付け中…");
+  const sets=discoverVsi(files);
+  const choices=sets.flatMap(v=>v.stacks.map(s=>({...s,vsi:v.file,label:v.file.name+" / stack"+s.stack+" / "+s.file.name})));
+  const paired=new Set(choices.map(c=>c.file));
+  for(const file of etsFiles)if(!paired.has(file))choices.push({file,label:"[未関連付け・ETS単体] "+(file.webkitRelativePath||file.name),stack:null});
+  await setVsiChoices(choices,summary+" / 関連付け "+paired.size+" 件"+(etsFiles.length>paired.size?" / 未関連付け "+(etsFiles.length-paired.size)+" 件":""));
+ }catch(err){status("フォルダ解析失敗: "+(err.message||String(err)))}
+};
+$("etsFile").onchange=async e=>{const file=e.target.files?.[0];e.target.value="";if(file&&!loading)await setVsiChoices([{file,label:file.name,stack:null}],"検出: ETS 1 件（単体）")};
+$("vsiChoice").onchange=e=>{controls();if(e.target.value!=="")openVsi(vsiChoices[Number(e.target.value)])};
+$("openVsi").onclick=()=>{const value=$("vsiChoice").value;if(value!=="")openVsi(vsiChoices[Number(value)])};
 $("project").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f||loading)return;try{const p=validate(JSON.parse(await f.text()));cancel();change(p);status("JSON復元完了")}catch(err){status(err.message)}};
 function download(blob,suffix,name=source.name){const a=document.createElement("a"),url=URL.createObjectURL(blob);a.href=url;a.download=name.replace(/\.[^.]+$/,"")+suffix;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),3000)}
 $("save").onclick=()=>download(new Blob([JSON.stringify(snapshot())],{type:"application/json"}),".manual.json");
 $("svg").onclick=()=>{const body=strokes.map(s=>'<polyline fill="none" stroke="'+s.color+'" stroke-width="'+s.width+'" stroke-linecap="round" stroke-linejoin="round" points="'+s.points.map(p=>p.x+","+p.y).join(" ")+'"/>').join("\n");download(new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="'+source.width+'" height="'+source.height+'" viewBox="0 0 '+source.width+" "+source.height+'">'+body+"</svg>"],{type:"image/svg+xml"}),".boundaries.svg")};
 function png(composite){const name=source.name;const c=document.createElement("canvas");c.width=preview.width;c.height=preview.height;const g=c.getContext("2d");if(composite)g.drawImage(preview,0,0);g.scale(c.width/source.width,c.height/source.height);for(const s of strokes)path(g,s);c.toBlob(b=>{if(b)download(b,composite?".preview.png":".boundaries.preview.png",name);else status("PNG出力失敗")},"image/png")}
-$("png").onclick=()=>png(true);$("mask").onclick=()=>png(false);controls();
+$("png").onclick=()=>png(true);$("mask").onclick=()=>png(false);controls();window.grainTracerReady=true;status("準備完了：画像またはVSIフォルダを選択してください");
