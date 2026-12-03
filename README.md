@@ -47,3 +47,7 @@ JPEG 2000: https://github.com/runk/jpeg2000 (Apache-2.0; src/vendor/jpeg2000-lic
 ### v0.2.1-alpha
 
 フォルダ選択後に検出件数を画面上部に表示し、先頭画像を自動で開きます。複数画像は選択欄で変更でき、再試行ボタンで同じ画像を開き直せます。関連付けできなかったETSは単体候補として明示します。起動失敗や解析失敗は画面上部に表示します。実機VSIの互換性は引き続き未検証です。
+
+### v0.2.2-alpha
+
+GitHub Pagesでモジュール起動に失敗する環境への対策として、配布用 index.html を単一HTML（JavaScript・JPEG 2000 Workerを内包）に変更しました。ソースは src/ に保持し、変更後は Node.js で `node scripts/build.mjs` を実行して index.html を再生成します。起動エラーは可能な限り実際のエラーメッセージを表示します。実ブラウザでの起動検証は別途必要です。
