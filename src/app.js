@@ -5,15 +5,16 @@ import {fingerprintSource} from "./fingerprint.js";
 const $=id=>document.getElementById(id), canvas=$("view"), ctx=canvas.getContext("2d");
 let ets=null,vsiChoices=[];
 let bmpFile=null,bmpHeader=null,detail=null,detailKey='',detailTimer=0,detailAbort=null;
-let overlayPeekHidden=false;
+let overlayPeekHidden=false, saveChain=Promise.resolve(), saveRevision=0;
 let source=null, preview=null, strokes=[], undo=[], redo=[], tool="free", draft=null, drag=null, cursor=null, zoom=1, ox=0, oy=0, cssW=1,cssH=1,dpr=1, generation=0, timer=0, frame=0, loading=false;
 const status=s=>{ $("status").textContent=s; $("notice").textContent=s; $("notice").classList.toggle("error",/失敗|エラー|見つかりません|未対応/.test(s)); if(!source)$("empty").textContent=s; }, clamp=(v,a,b)=>Math.max(a,Math.min(b,v)), dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
-const style=()=>({color:$("color").value,width:clamp(Number($("width").value)||1,1,100)});
+const style=()=>({color:$("color").value,width:clamp(Number($("width").value)||1,1,100),opacity:clamp(Number($("strokeAlpha").value)/100,0,1)});
 const point=e=>{const r=canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top}};
 const world=p=>({x:clamp((p.x-ox)/zoom,0,source.width),y:clamp((p.y-oy)/zoom,0,source.height)});
 const inside=p=>p.x>=ox&&p.y>=oy&&p.x<=ox+source.width*zoom&&p.y<=oy+source.height*zoom;
 function snap(p){if(!$("snap").checked)return p;let best=p,d=10/zoom;for(const s of strokes){for(const q of [s.points[0],s.points.at(-1)]){const n=dist(p,q);if(n<d){d=n;best=q}}}return {...best}}
-function path(c,s){if(!s.points.length)return;c.strokeStyle=s.color;c.fillStyle=s.color;c.lineWidth=s.width;c.lineCap="round";c.lineJoin="round";c.beginPath();c.moveTo(s.points[0].x,s.points[0].y);for(const p of s.points.slice(1))c.lineTo(p.x,p.y);if(s.points.length===1){c.arc(s.points[0].x,s.points[0].y,s.width/2,0,Math.PI*2);c.fill()}else c.stroke()}
+function strokeOpacity(s){return Number.isFinite(s.opacity)?clamp(s.opacity,0,1):1}
+function path(c,s){if(!s.points.length)return;const originalAlpha=c.globalAlpha;c.globalAlpha=originalAlpha*strokeOpacity(s);c.strokeStyle=s.color;c.fillStyle=s.color;c.lineWidth=s.width;c.lineCap="round";c.lineJoin="round";c.beginPath();c.moveTo(s.points[0].x,s.points[0].y);for(const p of s.points.slice(1))c.lineTo(p.x,p.y);if(s.points.length===1){c.arc(s.points[0].x,s.points[0].y,s.width/2,0,Math.PI*2);c.fill()}else c.stroke();c.globalAlpha=originalAlpha}
 function clearDetail(){clearTimeout(detailTimer);detailAbort?.abort();detailAbort=null;detail=null;detailKey=""}
 function requestDetail(){
  if((!ets&&(!bmpFile||!bmpHeader))||!source||!preview||zoom<=Math.min(preview.width/source.width,preview.height/source.height)*1.15){if(detailKey)clearDetail();return}
@@ -32,29 +33,56 @@ function controls(){if(loading)overlayPeekHidden=false;for(const id of ["image",
 function fit(){if(!source)return;zoom=Math.min(cssW/source.width,cssH/source.height)*.96;ox=(cssW-source.width*zoom)/2;oy=(cssH-source.height*zoom)/2;draw()}
 function resize(){const r=canvas.getBoundingClientRect(),oldW=cssW,oldH=cssH;cssW=Math.max(1,r.width);cssH=Math.max(1,r.height);dpr=Math.min(devicePixelRatio||1,2);canvas.width=Math.round(cssW*dpr);canvas.height=Math.round(cssH*dpr);ox+=(cssW-oldW)/2;oy+=(cssH-oldH)/2;draw()}
 new ResizeObserver(resize).observe(canvas);
-function snapshot(){return {format:"graintracer-manual",formatVersion:1,source:{...source},strokes, savedAt:new Date().toISOString()}}
-function autosave(){clearTimeout(timer);if(!source)return;const p=snapshot();timer=setTimeout(()=>saveAutosave(p.source.fingerprint,p).catch(e=>status("自動保存失敗: "+e.message)),400)}
-async function flush(){clearTimeout(timer);if(source)await saveAutosave(source.fingerprint,snapshot()).catch(e=>status("自動保存失敗: "+e.message))}
+function updateOpacityLabels(){for(const id of ["strokeAlpha","opacity","alpha"])$(id+"Value").textContent=$(id).value+"%"}
+function saveStatus(message){$("saveState").textContent=message}
+function snapshot(){return {format:"graintracer-manual",formatVersion:1,source:{...source},strokes,settings:{...style(),tool,snap:$("snap").checked,show:$("show").checked,imageOpacity:Number($("opacity").value),layerOpacity:Number($("alpha").value)},view:{zoom,centerX:(cssW/2-ox)/zoom,centerY:(cssH/2-oy)/zoom},savedAt:new Date().toISOString()}}
+function queueSave(p,revision){
+ const work=saveChain.then(()=>saveAutosave(p.source.fingerprint,p));
+ saveChain=work.catch(()=>{});
+ return work.then(()=>{if(source?.fingerprint===p.source.fingerprint&&revision===saveRevision)saveStatus("自動保存済み "+new Date(p.savedAt).toLocaleTimeString("ja-JP"))},e=>{if(source?.fingerprint===p.source.fingerprint&&revision===saveRevision)saveStatus("自動保存失敗：JSONで保存してください ("+e.message+")")});
+}
+function autosave(){clearTimeout(timer);if(!source||loading)return;const revision=++saveRevision;saveStatus("自動保存待ち…");timer=setTimeout(()=>{if(source&&!loading&&revision===saveRevision)queueSave(snapshot(),revision)},400)}
+async function flush(){clearTimeout(timer);if(source){const revision=++saveRevision;saveStatus("自動保存中…");await queueSave(snapshot(),revision)}}
+function applyWorkspace(p){
+ const s=p.settings;
+ if(s&&typeof s==="object"){
+  if(typeof s.color==="string"&&/^#[0-9a-f]{6}$/i.test(s.color))$("color").value=s.color;
+  if(Number.isFinite(s.width))$("width").value=String(clamp(s.width,1,100));
+  if(Number.isFinite(s.opacity))$("strokeAlpha").value=String(Math.round(clamp(s.opacity,0,1)*100));
+  if(Number.isFinite(s.imageOpacity))$("opacity").value=String(clamp(s.imageOpacity,0,100));
+  if(Number.isFinite(s.layerOpacity))$("alpha").value=String(clamp(s.layerOpacity,0,100));
+  if(typeof s.snap==="boolean")$("snap").checked=s.snap;
+  if(typeof s.show==="boolean")$("show").checked=s.show;
+  if(["free","poly","line","erase","pan"].includes(s.tool))setTool(s.tool);
+ }
+ const v=p.view;
+ if(v&&[v.zoom,v.centerX,v.centerY].every(Number.isFinite)&&v.zoom>0&&v.zoom<=32){
+  zoom=clamp(v.zoom,Math.min(.01,zoom),32);ox=cssW/2-v.centerX*zoom;oy=cssH/2-v.centerY*zoom;
+ }
+ updateOpacityLabels();draw();
+}
+function resetSaveState(){++saveRevision;saveStatus("新規作業：未保存")}
 function change(next){undo.push(strokes);if(undo.length>80)undo.shift();strokes=next;redo=[];autosave();controls()}
 function finish(){if(draft?.points.length>1){const s=draft;draft=null;change([...strokes,s])}else{draft=null;controls()}}
 function cancel(){draft=null;drag=null;controls()}
-function setTool(t){cancel();tool=t;for(const b of document.querySelectorAll("[data-tool]"))b.classList.toggle("active",b.dataset.tool===t);canvas.style.cursor=t==="pan"?"grab":"crosshair";controls()}
+function setTool(t){cancel();tool=t;for(const b of document.querySelectorAll("[data-tool]"))b.classList.toggle("active",b.dataset.tool===t);canvas.style.cursor=t==="pan"?"grab":"crosshair";controls();autosave()}
 function back(){cancel();if(undo.length){redo.push(strokes);strokes=undo.pop();autosave();controls()}}
 function forward(){cancel();if(redo.length){undo.push(strokes);strokes=redo.pop();autosave();controls()}}
 function segmentDistance(p,a,b){const dx=b.x-a.x,dy=b.y-a.y,t=clamp(((p.x-a.x)*dx+(p.y-a.y)*dy)/(dx*dx+dy*dy||1),0,1);return Math.hypot(p.x-a.x-t*dx,p.y-a.y-t*dy)}
 function erase(p){for(let i=strokes.length-1;i>=0;i--){const s=strokes[i];for(let j=0;j<s.points.length;j++){if(segmentDistance(p,s.points[j],s.points[Math.max(0,j-1)])<=8/zoom+s.width/2){change(strokes.filter((_,k)=>k!==i));return}}}}
 canvas.addEventListener("pointerdown",e=>{if(!source||loading||drag||![0,1].includes(e.button))return;e.preventDefault();const p=point(e);cursor=p;if(e.button===1||tool==="pan"){drag={id:e.pointerId,kind:"pan",p,ox,oy};canvas.setPointerCapture(e.pointerId);return}if(!inside(p))return;const q=world(p);if(tool==="erase"){erase(q);return}if(tool==="poly"){if(e.detail>1)return;if(!draft)draft={...style(),points:[snap(q)]};else draft.points.push(snap(q));controls();return}draft={...style(),points:[snap(q)]};drag={id:e.pointerId,kind:tool};canvas.setPointerCapture(e.pointerId);draw()});
 canvas.addEventListener("pointermove",e=>{if(!source||loading)return;const p=point(e);cursor=p;if(drag&&drag.id===e.pointerId){if(drag.kind==="pan"){ox=drag.ox+p.x-drag.p.x;oy=drag.oy+p.y-drag.p.y}else if(draft){const q=world(p);if(drag.kind==="line")draft.points=[draft.points[0],snap(q)];else if(dist(q,draft.points.at(-1))>=Math.max(.25,.7/zoom))draft.points.push(q)}}draw()});
-canvas.addEventListener("pointerup",e=>{if(!drag||drag.id!==e.pointerId)return;const kind=drag.kind;drag=null;if(kind!=="pan"&&draft){const q=snap(world(point(e)));if(kind==="line")draft.points=[draft.points[0],q];else if(dist(q,draft.points.at(-1))>0)draft.points.push(q);finish()}draw()});
+canvas.addEventListener("pointerup",e=>{if(!drag||drag.id!==e.pointerId)return;const kind=drag.kind;drag=null;if(kind==="pan")autosave();if(kind!=="pan"&&draft){const q=snap(world(point(e)));if(kind==="line")draft.points=[draft.points[0],q];else if(dist(q,draft.points.at(-1))>0)draft.points.push(q);finish()}draw()});
 canvas.addEventListener("pointercancel",cancel);canvas.addEventListener("dblclick",e=>{if(tool==="poly"){e.preventDefault();finish()}});canvas.addEventListener("auxclick",e=>e.preventDefault());canvas.addEventListener("contextmenu",e=>e.preventDefault());
-canvas.addEventListener("wheel",e=>{if(!source||loading)return;e.preventDefault();const p=point(e),next=clamp(zoom*Math.exp(-e.deltaY*.0015),Math.min(.01,zoom),32),ratio=next/zoom;ox=p.x-(p.x-ox)*ratio;oy=p.y-(p.y-oy)*ratio;zoom=next;draw()},{passive:false});
+canvas.addEventListener("wheel",e=>{if(!source||loading)return;e.preventDefault();const p=point(e),next=clamp(zoom*Math.exp(-e.deltaY*.0015),Math.min(.01,zoom),32),ratio=next/zoom;ox=p.x-(p.x-ox)*ratio;oy=p.y-(p.y-oy)*ratio;zoom=next;draw();autosave()},{passive:false});
 for(const b of document.querySelectorAll("[data-tool]"))b.onclick=()=>setTool(b.dataset.tool);
-$("finish").onclick=finish;$("undo").onclick=back;$("redo").onclick=forward;$("fit").onclick=fit;$("actual").onclick=()=>{if(source){const q=world({x:cssW/2,y:cssH/2});zoom=1;ox=cssW/2-q.x;oy=cssH/2-q.y;draw()}};
-for(const id of ["show","opacity","alpha","snap"])$(id).oninput=draw;
+$("finish").onclick=finish;$("undo").onclick=back;$("redo").onclick=forward;$("fit").onclick=()=>{fit();autosave()};$("actual").onclick=()=>{if(source){const q=world({x:cssW/2,y:cssH/2});zoom=1;ox=cssW/2-q.x;oy=cssH/2-q.y;draw();autosave()}};
+for(const id of ["show","opacity","alpha","snap","strokeAlpha","color","width"])$(id).oninput=()=>{updateOpacityLabels();draw();autosave()};
 function setOverlayPeekHidden(hidden){if(overlayPeekHidden===hidden)return;overlayPeekHidden=hidden;draw()}
 window.addEventListener("keydown",e=>{
  const k=e.key.toLowerCase();
  const editing=e.target?.closest?.("input,textarea,select,[contenteditable]:not([contenteditable=false])");
+ if(!loading&&(e.ctrlKey||e.metaKey)&&k==="s"&&source){e.preventDefault();saveProjectFile();return}
  if(editing||loading)return;
  if(e.ctrlKey||e.metaKey){if(k==="z"||k==="y"){e.preventDefault();(k==="y"||e.shiftKey?forward:back)()}return}
  if(e.altKey)return;
@@ -65,10 +93,10 @@ window.addEventListener("keydown",e=>{
 });
 window.addEventListener("keyup",e=>{if(e.key.toLowerCase()==="h")setOverlayPeekHidden(false)});
 window.addEventListener("blur",()=>setOverlayPeekHidden(false));
-document.addEventListener("visibilitychange",()=>{if(document.hidden)setOverlayPeekHidden(false)});
+document.addEventListener("visibilitychange",()=>{if(document.hidden){setOverlayPeekHidden(false);if(source&&!loading)void flush()}});
 
-function validate(p){if(p?.format!=="graintracer-manual"||p.formatVersion!==1||!Array.isArray(p.strokes))throw Error("未対応のJSON形式です");if(!source||p.source?.fingerprint!==source.fingerprint||p.source.width!==source.width||p.source.height!==source.height)throw Error("先に同じ元画像を開いてください");return p.strokes.map(s=>{if(!/^#[0-9a-f]{6}$/i.test(s.color)||!Number.isFinite(s.width)||s.width<1||s.width>100||!Array.isArray(s.points)||s.points.length<2||s.points.some(q=>!Number.isFinite(q.x)||!Number.isFinite(q.y)||q.x<0||q.y<0||q.x>source.width||q.y>source.height))throw Error("不正な描画データ");return {color:s.color,width:s.width,points:s.points.map(q=>({x:q.x,y:q.y}))}})}
-$("image").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f||loading)return;loading=true;controls();const token=++generation;try{await flush();cancel();status("画像読み込み中…");let h,pc=document.createElement("canvas");if(/\.bmp$/i.test(f.name)||f.type==="image/bmp"){h=await parseBmpHeader(f);const p=await decodeBmpPreview(f,h,{maxWidth:2400,maxHeight:2400,onProgress:n=>status("BMP読み込み "+Math.round(n*100)+"%")});pc.width=p.width;pc.height=p.height;pc.getContext("2d").putImageData(p.imageData,0,0)}else{const im=await createImageBitmap(f);try{h={width:im.width,height:im.height,bitDepth:0};const p=computePreviewSize(h.width,h.height,2400,2400);pc.width=p.width;pc.height=p.height;pc.getContext("2d").drawImage(im,0,0,p.width,p.height)}finally{im.close()}}const fingerprint=await fingerprintSource(f,h);if(token!==generation)return;clearDetail();closeEts(ets);ets=null;bmpFile=h.rowStride?f:null;bmpHeader=h.rowStride?h:null;source={name:f.name,size:f.size,width:h.width,height:h.height,bitDepth:h.bitDepth,fingerprint};preview=pc;strokes=[];undo=[];redo=[];$("empty").hidden=true;fit();let restored=false;try{const p=await loadAutosave(fingerprint);if(p){strokes=validate(p);restored=true}}catch(e){status("自動保存読込失敗: "+e.message)}status((restored?"自動保存から復元: ":"読込完了: ")+f.name+"（表示解像度 "+pc.width+"×"+pc.height+"）")}catch(err){status("読込失敗: "+err.message)}finally{loading=false;controls()}};
+function validate(p){if(p?.format!=="graintracer-manual"||p.formatVersion!==1||!Array.isArray(p.strokes))throw Error("未対応のJSON形式です");if(!source||p.source?.fingerprint!==source.fingerprint||p.source.width!==source.width||p.source.height!==source.height)throw Error("先に同じ元画像を開いてください");return p.strokes.map(s=>{if(!/^#[0-9a-f]{6}$/i.test(s.color)||!Number.isFinite(s.width)||s.width<1||s.width>100||!Array.isArray(s.points)||s.points.length<2||s.points.some(q=>!Number.isFinite(q.x)||!Number.isFinite(q.y)||q.x<0||q.y<0||q.x>source.width||q.y>source.height))throw Error("不正な描画データ");return {color:s.color,width:s.width,opacity:strokeOpacity(s),points:s.points.map(q=>({x:q.x,y:q.y}))}})}
+$("image").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f||loading)return;loading=true;controls();const token=++generation;try{await flush();cancel();status("画像読み込み中…");let h,pc=document.createElement("canvas");if(/\.bmp$/i.test(f.name)||f.type==="image/bmp"){h=await parseBmpHeader(f);const p=await decodeBmpPreview(f,h,{maxWidth:2400,maxHeight:2400,onProgress:n=>status("BMP読み込み "+Math.round(n*100)+"%")});pc.width=p.width;pc.height=p.height;pc.getContext("2d").putImageData(p.imageData,0,0)}else{const im=await createImageBitmap(f);try{h={width:im.width,height:im.height,bitDepth:0};const p=computePreviewSize(h.width,h.height,2400,2400);pc.width=p.width;pc.height=p.height;pc.getContext("2d").drawImage(im,0,0,p.width,p.height)}finally{im.close()}}const fingerprint=await fingerprintSource(f,h);if(token!==generation)return;clearDetail();closeEts(ets);ets=null;bmpFile=h.rowStride?f:null;bmpHeader=h.rowStride?h:null;source={name:f.name,size:f.size,width:h.width,height:h.height,bitDepth:h.bitDepth,fingerprint};preview=pc;strokes=[];undo=[];redo=[];resetSaveState();$("empty").hidden=true;fit();let restored=false;try{const p=await loadAutosave(fingerprint);if(p){strokes=validate(p);applyWorkspace(p);restored=true;saveStatus("自動保存から復元"+(p.savedAt?" "+new Date(p.savedAt).toLocaleString("ja-JP"):""))}}catch(e){status("自動保存読込失敗: "+e.message)}status((restored?"自動保存から復元: ":"読込完了: ")+f.name+"（表示解像度 "+pc.width+"×"+pc.height+"）")}catch(err){status("読込失敗: "+err.message)}finally{loading=false;controls()}};
 async function openVsi(choice){
  if(!choice||loading)return;loading=true;controls();let candidate=null;try{
   await flush();cancel();status("VSI/ETSヘッダーを解析中…");
@@ -80,8 +108,8 @@ async function openVsi(choice){
   const fingerprint="ets:"+ef+":"+vf;
   clearDetail();closeEts(ets);ets=candidate;candidate=null;bmpFile=null;bmpHeader=null;
   source={name:choice.vsi?choice.vsi.name.replace(/\.vsi$/i,"")+"_stack"+choice.stack+"_"+choice.file.name:choice.file.name,size:choice.file.size,width:ets.width,height:ets.height,bitDepth:ets.bitDepth,fingerprint,format:"vsi-ets",sizeSource:ets.sizeSource,originKnown:ets.originKnown,stack:choice.stack};
-  preview=p.canvas;strokes=[];undo=[];redo=[];$("empty").hidden=true;fit();
-  let restored=false;try{const saved=await loadAutosave(fingerprint);if(saved){strokes=validate(saved);restored=true}}catch(e){status("自動保存読込失敗: "+e.message)}
+  preview=p.canvas;strokes=[];undo=[];redo=[];resetSaveState();$("empty").hidden=true;fit();
+  let restored=false;try{const saved=await loadAutosave(fingerprint);if(saved){strokes=validate(saved);applyWorkspace(saved);restored=true;saveStatus("自動保存から復元"+(saved.savedAt?" "+new Date(saved.savedAt).toLocaleString("ja-JP"):""))}}catch(e){status("自動保存読込失敗: "+e.message)}
   status((restored?"自動保存から復元: ":"ETS読込完了: ")+choice.label+" ｜ "+["非圧縮","","JPEG","JPEG 2000"][ets.compression]+" ｜ "+(ets.sizeSource==="tile-grid"?"寸法はタイル範囲（推定）":"画像寸法取得済み")+(ets.originKnown?"":"・原点未検証")+" ｜ 校正未取得");
  }catch(e){closeEts(candidate);status("VSI読込失敗: "+e.message)}finally{loading=false;controls()}
 }
@@ -108,9 +136,10 @@ $("vsiFolder").onchange=async e=>{
 $("etsFile").onchange=async e=>{const file=e.target.files?.[0];e.target.value="";if(file&&!loading)await setVsiChoices([{file,label:file.name,stack:null}],"検出: ETS 1 件（単体）")};
 $("vsiChoice").onchange=e=>{controls();if(e.target.value!=="")openVsi(vsiChoices[Number(e.target.value)])};
 $("openVsi").onclick=()=>{const value=$("vsiChoice").value;if(value!=="")openVsi(vsiChoices[Number(value)])};
-$("project").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f||loading)return;try{const p=validate(JSON.parse(await f.text()));cancel();change(p);status("JSON復元完了")}catch(err){status(err.message)}};
+$("project").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f||loading)return;try{const p=JSON.parse(await f.text()),restored=validate(p);cancel();change(restored);applyWorkspace(p);autosave();status("JSON復元完了")}catch(err){status(err.message)}};
 function download(blob,suffix,name=source.name){const a=document.createElement("a"),url=URL.createObjectURL(blob);a.href=url;a.download=name.replace(/\.[^.]+$/,"")+suffix;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),3000)}
-$("save").onclick=()=>download(new Blob([JSON.stringify(snapshot())],{type:"application/json"}),".manual.json");
-$("svg").onclick=()=>{const body=strokes.map(s=>'<polyline fill="none" stroke="'+s.color+'" stroke-width="'+s.width+'" stroke-linecap="round" stroke-linejoin="round" points="'+s.points.map(p=>p.x+","+p.y).join(" ")+'"/>').join("\n");download(new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="'+source.width+'" height="'+source.height+'" viewBox="0 0 '+source.width+" "+source.height+'">'+body+"</svg>"],{type:"image/svg+xml"}),".boundaries.svg")};
+function saveProjectFile(){if(!source||loading)return;download(new Blob([JSON.stringify(snapshot())],{type:"application/json"}),".manual.json");void flush();status("作業JSONのダウンロードを開始しました")}
+$("save").onclick=saveProjectFile;
+$("svg").onclick=()=>{const body=strokes.map(s=>'<polyline fill="none" stroke="'+s.color+'" stroke-width="'+s.width+'" stroke-opacity="'+strokeOpacity(s)+'" stroke-linecap="round" stroke-linejoin="round" points="'+s.points.map(p=>p.x+","+p.y).join(" ")+'"/>').join("\n");download(new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="'+source.width+'" height="'+source.height+'" viewBox="0 0 '+source.width+" "+source.height+'">'+body+"</svg>"],{type:"image/svg+xml"}),".boundaries.svg")};
 function png(composite){const name=source.name;const c=document.createElement("canvas");c.width=preview.width;c.height=preview.height;const g=c.getContext("2d");if(composite)g.drawImage(preview,0,0);g.scale(c.width/source.width,c.height/source.height);for(const s of strokes)path(g,s);c.toBlob(b=>{if(b)download(b,composite?".preview.png":".boundaries.preview.png",name);else status("PNG出力失敗")},"image/png")}
-$("png").onclick=()=>png(true);$("mask").onclick=()=>png(false);controls();window.grainTracerReady=true;status("準備完了：画像またはVSIフォルダを選択してください");
+$("png").onclick=()=>png(true);$("mask").onclick=()=>png(false);updateOpacityLabels();controls();window.grainTracerReady=true;status("準備完了：画像またはVSIフォルダを選択してください");
