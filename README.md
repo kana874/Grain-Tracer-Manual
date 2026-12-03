@@ -31,3 +31,15 @@ http://localhost:8080/ を開きます。画像指紋の SHA-256 計算に secur
 - 自動保存はブラウザのサイトデータ削除やストレージ制限の影響を受けます。
 
 画像データはサーバーへ送信しません。実際の顕微鏡画像での精度・大容量動作は要検証です。
+
+## v0.2.0-alpha: VSI / ETS 実験対応
+
+- 「VSIフォルダを開く」で .vsi と _<stem>_/stack*/frame_t*.ets を含む親フォルダを選択。複数の撮影画像・スタックは個別に一覧表示します。ETS単体も選択可。
+- 8-bit RGB/グレー、単一画像面、非圧縮・JPEG・JPEG 2000のタイルを対象。JPEG 2000は同梱のApache-2.0 JavaScriptデコーダーをWeb Workerで使用し、外部CDN・アップロード不要。
+- Blob.sliceでヘッダー/タイル表/必要なタイルのみ取得。ピラミッドレベル選択と128 MiBのデコード済みタイルLRUキャッシュ（ブラウザ内部メモリ等は別）。全体プレビュー最大2400 px、詳細最大1600 px。
+- 画像寸法はETSヘッダー、VSIのスタックメタデータ、タイル範囲の順で取得。タイル範囲の場合は余白を含む推定寸法。VSIから原点を取得できない場合は未検証と表示。物理スケール校正は未対応。寸法・原点の正確性を実機データで確認するまでは測定用途に使わないこと。
+- 16-bit、複数チャンネル面/Z/T、JPEG Lossless、特殊形式、VSI内蔵画像のみは未対応。ブラウザ実機と実際のVSI/ETSでの動作確認は未実施。
+- PNGはプレビュー解像度、SVG/JSONは読み込み時の画像座標系。ETS単体とVSI組で保存キーは異なる。
+
+参考仕様: https://openreadout.github.io/openreadout/formats/vsi.html / https://docs.aifo.dev/fastslide/formats/olympusvsi.html
+JPEG 2000: https://github.com/runk/jpeg2000 (Apache-2.0; src/vendor/jpeg2000-license.txt)
