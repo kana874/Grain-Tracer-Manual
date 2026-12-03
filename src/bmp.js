@@ -134,3 +134,26 @@ export async function decodeBmpPreview(file, header, options = {}) {
     scale: target.scale,
   };
 }
+
+/** Decode only the visible BMP region, bounded by output pixel count. */
+export async function decodeBmpRegion(file, header, rect, maxWidth=1600, maxHeight=1600, signal) {
+  const x=Math.max(0,Math.floor(rect.x)), y=Math.max(0,Math.floor(rect.y));
+  const w=Math.min(header.width-x,Math.ceil(rect.width)), h=Math.min(header.height-y,Math.ceil(rect.height));
+  if(w<1||h<1) return null;
+  const target=computePreviewSize(w,h,maxWidth,maxHeight);
+  const rgba=new Uint8ClampedArray(target.width*target.height*4);
+  for(let ty=0;ty<target.height;ty++){
+    if(signal?.aborted)throw new DOMException("Aborted","AbortError");
+    const sy=y+Math.min(h-1,Math.floor((ty+.5)*h/target.height));
+    const fy=header.topDown?sy:header.height-1-sy;
+    const start=header.pixelOffset+fy*header.rowStride+x*header.bytesPerPixel;
+    const row=new Uint8Array(await file.slice(start,start+w*header.bytesPerPixel).arrayBuffer());
+    for(let tx=0;tx<target.width;tx++){
+      const sx=Math.min(w-1,Math.floor((tx+.5)*w/target.width))*header.bytesPerPixel;
+      const i=(ty*target.width+tx)*4;
+      rgba[i]=row[sx+2];rgba[i+1]=row[sx+1];rgba[i+2]=row[sx];rgba[i+3]=255;
+    }
+    if(ty%32===0)await new Promise(r=>setTimeout(r,0));
+  }
+  return {x,y,width:w,height:h,imageData:new ImageData(rgba,target.width,target.height)};
+}
