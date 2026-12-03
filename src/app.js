@@ -63,7 +63,7 @@ async function openVsi(choice){
   const ef=await fingerprintSource(choice.file,candidate),vf=choice.vsi?await fingerprintSource(choice.vsi,candidate):"standalone";
   const fingerprint="ets:"+ef+":"+vf;
   clearDetail();closeEts(ets);ets=candidate;candidate=null;bmpFile=null;bmpHeader=null;
-  source={name:choice.label,size:choice.file.size,width:ets.width,height:ets.height,bitDepth:ets.bitDepth,fingerprint,format:"vsi-ets",sizeSource:ets.sizeSource,originKnown:ets.originKnown,stack:choice.stack};
+  source={name:choice.vsi?choice.vsi.name.replace(/\.vsi$/i,"")+"_stack"+choice.stack+"_"+choice.file.name:choice.file.name,size:choice.file.size,width:ets.width,height:ets.height,bitDepth:ets.bitDepth,fingerprint,format:"vsi-ets",sizeSource:ets.sizeSource,originKnown:ets.originKnown,stack:choice.stack};
   preview=p.canvas;strokes=[];undo=[];redo=[];$("empty").hidden=true;fit();
   let restored=false;try{const saved=await loadAutosave(fingerprint);if(saved){strokes=validate(saved);restored=true}}catch(e){status("自動保存読込失敗: "+e.message)}
   status((restored?"自動保存から復元: ":"ETS読込完了: ")+choice.label+" ｜ "+["非圧縮","","JPEG","JPEG 2000"][ets.compression]+" ｜ "+(ets.sizeSource==="tile-grid"?"寸法はタイル範囲（推定）":"画像寸法取得済み")+(ets.originKnown?"":"・原点未検証")+" ｜ 校正未取得");
