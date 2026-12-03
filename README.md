@@ -51,3 +51,7 @@ JPEG 2000: https://github.com/runk/jpeg2000 (Apache-2.0; src/vendor/jpeg2000-lic
 ### v0.2.2-alpha
 
 GitHub Pagesでモジュール起動に失敗する環境への対策として、配布用 index.html を単一HTML（JavaScript・JPEG 2000 Workerを内包）に変更しました。ソースは src/ に保持し、変更後は Node.js で `node scripts/build.mjs` を実行して index.html を再生成します。起動エラーは可能な限り実際のエラーメッセージを表示します。実ブラウザでの起動検証は別途必要です。
+
+### v0.2.3-alpha
+
+元版と同じ H キー長押しで粒界線（描画中の線を含む）を一時非表示にし、キーを離すと表示設定に従って復元します。ウィンドウのフォーカス喪失・タブ非表示でも解除します。描画データ・保存・出力は変更しません。移動ツールのショートカットを H から M に変更しました（中ボタン移動は従来どおり）。
