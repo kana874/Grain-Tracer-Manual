@@ -14,6 +14,7 @@ function build(read){
  ["bmp",["parseBmpHeader","decodeBmpPreview","computePreviewSize","decodeBmpRegion"],x=>x],
  ["storage",["saveAutosave","loadAutosave"],x=>x],
  ["fingerprint",["fingerprintSource"],x=>x],
+ ["imaging",["QUALITY_DEFAULTS","QUALITY_LIMITS","normalizeQuality","adjustPixels","recommendColors"],x=>x.replace(/^export \{[^\n]+\};\s*$/m,"")],
  ["vsi",["discoverVsi","readVsiMeta","parseEts","decodeEtsRegion","closeEts"],x=>x.replace('new Worker(new URL("./vsi-jp2-worker.js",import.meta.url),{type:"module"})','makeJp2Worker()')]
  ];
  const app=read("src/app.js").replace(/^import .*$/gm,"");

@@ -2,10 +2,12 @@ import {parseBmpHeader,decodeBmpPreview,computePreviewSize,decodeBmpRegion} from
 import {discoverVsi,readVsiMeta,parseEts,decodeEtsRegion,closeEts} from "./vsi.js?v=0.2.1";
 import {saveAutosave,loadAutosave} from "./storage.js";
 import {fingerprintSource} from "./fingerprint.js";
+import {QUALITY_DEFAULTS,QUALITY_LIMITS,normalizeQuality,adjustPixels,recommendColors} from "./imaging.js";
 const $=id=>document.getElementById(id), canvas=$("view"), ctx=canvas.getContext("2d");
 let ets=null,vsiChoices=[];
 let bmpFile=null,bmpHeader=null,detail=null,detailKey='',detailTimer=0,detailAbort=null;
 let overlayPeekHidden=false, saveChain=Promise.resolve(), saveRevision=0;
+const PREF_KEY="GrainTracerManual.preferences.v1";let hasPreferences=false, quality={...QUALITY_DEFAULTS},qualityTimer=0,qualityCache=new WeakMap();
 let source=null, preview=null, strokes=[], undo=[], redo=[], tool="free", draft=null, drag=null, cursor=null, zoom=1, ox=0, oy=0, cssW=1,cssH=1,dpr=1, generation=0, timer=0, frame=0, loading=false;
 const status=s=>{ $("status").textContent=s; $("notice").textContent=s; $("notice").classList.toggle("error",/失敗|エラー|見つかりません|未対応/.test(s)); if(!source)$("empty").textContent=s; }, clamp=(v,a,b)=>Math.max(a,Math.min(b,v)), dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
 const style=()=>({color:$("color").value,width:clamp(Number($("width").value)||1,1,100),opacity:clamp(Number($("strokeAlpha").value)/100,0,1)});
@@ -27,7 +29,28 @@ function requestDetail(){
  if(!r||controller.signal.aborted||detailKey!==key)return;let c=r.canvas;if(!c){c=document.createElement("canvas");c.width=r.imageData.width;c.height=r.imageData.height;c.getContext("2d").putImageData(r.imageData,0,0)}detail={...r,canvas:c};draw()
  }catch(e){if(e.name!=="AbortError"&&detailKey===key)status("詳細表示失敗: "+e.message)}},120)
 }
-function render(){frame=0;ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,cssW,cssH);if(!source||!preview)return;ctx.save();ctx.translate(ox,oy);ctx.scale(zoom,zoom);ctx.beginPath();ctx.rect(0,0,source.width,source.height);ctx.clip();ctx.globalAlpha=+$("opacity").value/100;ctx.imageSmoothingEnabled=zoom<1;ctx.drawImage(preview,0,0,source.width,source.height);if(detail){ctx.clearRect(detail.x,detail.y,detail.width,detail.height);ctx.drawImage(detail.canvas,detail.x,detail.y,detail.width,detail.height);}ctx.globalAlpha=+$("alpha").value/100;if($("show").checked&&!overlayPeekHidden){for(const s of strokes)path(ctx,s);if(draft){path(ctx,draft);if(tool==="poly"&&cursor){ctx.setLineDash([5/zoom,4/zoom]);path(ctx,{...draft,points:[draft.points.at(-1),snap(world(cursor))]});ctx.setLineDash([])}}}ctx.restore();$("info").textContent=source.width.toLocaleString()+" × "+source.height.toLocaleString()+" px ｜ "+Math.round(zoom*100)+"% ｜ "+strokes.length+" 本"+(overlayPeekHidden?" ｜ 粒界一時非表示（H）":"")+(detail?(ets?" ｜ ETS L"+detail.level:" ｜ BMP詳細表示"):"");requestDetail()}
+function readQuality(){return normalizeQuality(Object.fromEntries(Object.keys(QUALITY_DEFAULTS).map(k=>[k,Number($(k).value)])))}
+function updateQualityLabels(){for(const k of Object.keys(QUALITY_DEFAULTS))$(k+"Value").textContent=$(k).value}
+function setQuality(q){quality=normalizeQuality(q);for(const k of Object.keys(quality))$(k).value=String(quality[k]);updateQualityLabels();qualityCache=new WeakMap()}
+function adjustedImage(raw){
+ if(!raw||Object.values(quality).every(x=>!x))return raw;
+ const key=JSON.stringify(quality),cached=qualityCache.get(raw);if(cached?.key===key)return cached.canvas;
+ const c=document.createElement("canvas");c.width=raw.width;c.height=raw.height;const g=c.getContext("2d",{willReadFrequently:true});g.drawImage(raw,0,0);
+ const im=g.getImageData(0,0,c.width,c.height);adjustPixels(im.data,c.width,c.height,quality);g.putImageData(im,0,0);qualityCache.set(raw,{key,canvas:c});return c;
+}
+function updateSuggestions(){
+ const box=$("colorSuggestions");box.replaceChildren();
+ if(!preview){$("suggestionHint").textContent="画像を開くと候補を表示します";return}
+ try{
+  const raw=adjustedImage(preview),c=document.createElement("canvas"),scale=Math.min(1,128/raw.width,128/raw.height);c.width=Math.max(1,Math.round(raw.width*scale));c.height=Math.max(1,Math.round(raw.height*scale));const g=c.getContext("2d",{willReadFrequently:true});g.drawImage(raw,0,0,c.width,c.height);
+  const colors=recommendColors(g.getImageData(0,0,c.width,c.height).data);
+  $("suggestionHint").textContent=colors.length?"全体画像から評価（不透明度100%基準）":"評価できる画素がありません";
+  for(const [i,c] of colors.entries()){const b=document.createElement("button");b.type="button";b.className="suggestion";b.title=c.hex+"：クリックで次の線色に設定";const sw=document.createElement("span");sw.className="swatch";sw.style.backgroundColor=c.hex;b.append(sw,document.createTextNode((i===0?"推奨 ":"")+c.name));b.onclick=()=>{$("color").value=c.hex;storePreferences();draw();autosave()};box.append(b)}
+ }catch(e){$("suggestionHint").textContent="色候補の評価に失敗しました："+e.message}
+}
+function applyQualityInput(){clearTimeout(qualityTimer);setQuality(readQuality());storePreferences();draw();updateSuggestions();autosave()}
+function scheduleQuality(){updateQualityLabels();clearTimeout(qualityTimer);qualityTimer=setTimeout(applyQualityInput,120)}
+function render(){frame=0;ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,cssW,cssH);if(!source||!preview)return;ctx.save();ctx.translate(ox,oy);ctx.scale(zoom,zoom);ctx.beginPath();ctx.rect(0,0,source.width,source.height);ctx.clip();ctx.globalAlpha=+$("opacity").value/100;ctx.imageSmoothingEnabled=zoom<1;ctx.drawImage(adjustedImage(preview),0,0,source.width,source.height);if(detail){ctx.clearRect(detail.x,detail.y,detail.width,detail.height);ctx.drawImage(adjustedImage(detail.canvas),detail.x,detail.y,detail.width,detail.height);}ctx.globalAlpha=+$("alpha").value/100;if($("show").checked&&!overlayPeekHidden){for(const s of strokes)path(ctx,s);if(draft){path(ctx,draft);if(tool==="poly"&&cursor){ctx.setLineDash([5/zoom,4/zoom]);path(ctx,{...draft,points:[draft.points.at(-1),snap(world(cursor))]});ctx.setLineDash([])}}}ctx.restore();$("info").textContent=source.width.toLocaleString()+" × "+source.height.toLocaleString()+" px ｜ "+Math.round(zoom*100)+"% ｜ "+strokes.length+" 本"+(overlayPeekHidden?" ｜ 粒界一時非表示（H）":"")+(detail?(ets?" ｜ ETS L"+detail.level:" ｜ BMP詳細表示"):"");requestDetail()}
 function draw(){if(!frame)frame=requestAnimationFrame(render)}
 function controls(){if(loading)overlayPeekHidden=false;for(const id of ["image","vsiFolder","etsFile","project"])$(id).disabled=loading;$("vsiChoice").disabled=loading||!vsiChoices.length;$("openVsi").disabled=loading||!vsiChoices.length||$("vsiChoice").value==="";for(const id of ["save","svg","png","mask","fit","actual"])$(id).disabled=!source||loading;$("undo").disabled=!undo.length||loading;$("redo").disabled=!redo.length||loading;$("finish").disabled=!draft||tool!=="poly"||loading;draw()}
 function fit(){if(!source)return;zoom=Math.min(cssW/source.width,cssH/source.height)*.96;ox=(cssW-source.width*zoom)/2;oy=(cssH-source.height*zoom)/2;draw()}
@@ -35,37 +58,50 @@ function resize(){const r=canvas.getBoundingClientRect(),oldW=cssW,oldH=cssH;css
 new ResizeObserver(resize).observe(canvas);
 function updateOpacityLabels(){for(const id of ["strokeAlpha","opacity","alpha"])$(id+"Value").textContent=$(id).value+"%"}
 function saveStatus(message){$("saveState").textContent=message}
-function snapshot(){return {format:"graintracer-manual",formatVersion:1,source:{...source},strokes,settings:{...style(),tool,snap:$("snap").checked,show:$("show").checked,imageOpacity:Number($("opacity").value),layerOpacity:Number($("alpha").value)},view:{zoom,centerX:(cssW/2-ox)/zoom,centerY:(cssH/2-oy)/zoom},savedAt:new Date().toISOString()}}
+function preferences(){return {...style(),tool,snap:$("snap").checked,show:$("show").checked,imageOpacity:Number($("opacity").value),layerOpacity:Number($("alpha").value),quality:readQuality()}}
+function storePreferences(){try{localStorage.setItem(PREF_KEY,JSON.stringify(preferences()));hasPreferences=true;$("prefsState").textContent="設定保存済み"}catch(e){$("prefsState").textContent="設定保存不可（ブラウザ制限）"}}
+function applyPreferences(s,{brush=true,view=true,imageQuality=true}={}){
+ if(!s||typeof s!=="object")return;
+ if(brush){
+  if(typeof s.color==="string"&&/^#[0-9a-f]{6}$/i.test(s.color))$("color").value=s.color;
+  if(Number.isFinite(s.width))$("width").value=String(clamp(s.width,1,100));
+  if(Number.isFinite(s.opacity))$("strokeAlpha").value=String(Math.round(clamp(s.opacity,0,1)*100));
+  if(typeof s.snap==="boolean")$("snap").checked=s.snap;
+  if(["free","poly","line","erase","pan"].includes(s.tool))setTool(s.tool,false);
+ }
+ if(view){
+  if(Number.isFinite(s.imageOpacity))$("opacity").value=String(clamp(s.imageOpacity,0,100));
+  if(Number.isFinite(s.layerOpacity))$("alpha").value=String(clamp(s.layerOpacity,0,100));
+  if(typeof s.show==="boolean")$("show").checked=s.show;
+ }
+ if(imageQuality&&s.quality&&typeof s.quality==="object")setQuality(s.quality);
+ updateOpacityLabels();
+}
+function restorePreferences(){try{const s=JSON.parse(localStorage.getItem(PREF_KEY)||"null");if(s&&typeof s==="object"){applyPreferences(s);hasPreferences=true;$("prefsState").textContent="前回の設定を復元"}}catch(e){$("prefsState").textContent="設定の復元不可"}}
+function snapshot(){return {format:"graintracer-manual",formatVersion:1,source:{...source},strokes,settings:preferences(),view:{zoom,centerX:(cssW/2-ox)/zoom,centerY:(cssH/2-oy)/zoom},savedAt:new Date().toISOString()}}
 function queueSave(p,revision){
  const work=saveChain.then(()=>saveAutosave(p.source.fingerprint,p));
  saveChain=work.catch(()=>{});
  return work.then(()=>{if(source?.fingerprint===p.source.fingerprint&&revision===saveRevision)saveStatus("自動保存済み "+new Date(p.savedAt).toLocaleTimeString("ja-JP"))},e=>{if(source?.fingerprint===p.source.fingerprint&&revision===saveRevision)saveStatus("自動保存失敗：JSONで保存してください ("+e.message+")")});
 }
 function autosave(){clearTimeout(timer);if(!source||loading)return;const revision=++saveRevision;saveStatus("自動保存待ち…");timer=setTimeout(()=>{if(source&&!loading&&revision===saveRevision)queueSave(snapshot(),revision)},400)}
-async function flush(){clearTimeout(timer);if(source){const revision=++saveRevision;saveStatus("自動保存中…");await queueSave(snapshot(),revision)}}
-function applyWorkspace(p){
- const s=p.settings;
- if(s&&typeof s==="object"){
-  if(typeof s.color==="string"&&/^#[0-9a-f]{6}$/i.test(s.color))$("color").value=s.color;
-  if(Number.isFinite(s.width))$("width").value=String(clamp(s.width,1,100));
-  if(Number.isFinite(s.opacity))$("strokeAlpha").value=String(Math.round(clamp(s.opacity,0,1)*100));
-  if(Number.isFinite(s.imageOpacity))$("opacity").value=String(clamp(s.imageOpacity,0,100));
-  if(Number.isFinite(s.layerOpacity))$("alpha").value=String(clamp(s.layerOpacity,0,100));
-  if(typeof s.snap==="boolean")$("snap").checked=s.snap;
-  if(typeof s.show==="boolean")$("show").checked=s.show;
-  if(["free","poly","line","erase","pan"].includes(s.tool))setTool(s.tool);
- }
+async function flush(){clearTimeout(timer);clearTimeout(qualityTimer);setQuality(readQuality());if(source){const revision=++saveRevision;saveStatus("自動保存中…");await queueSave(snapshot(),revision)}}
+function applyWorkspace(p,{automatic=false}={}){
+ // Latest browser-wide brush settings win on automatic image reload.
+ // Explicit JSON restore restores its own settings instead.
+ applyPreferences(p.settings,{brush:!automatic||!hasPreferences,view:!automatic||!hasPreferences,imageQuality:true});
  const v=p.view;
  if(v&&[v.zoom,v.centerX,v.centerY].every(Number.isFinite)&&v.zoom>0&&v.zoom<=32){
   zoom=clamp(v.zoom,Math.min(.01,zoom),32);ox=cssW/2-v.centerX*zoom;oy=cssH/2-v.centerY*zoom;
  }
  updateOpacityLabels();draw();
 }
+
 function resetSaveState(){++saveRevision;saveStatus("新規作業：未保存")}
 function change(next){undo.push(strokes);if(undo.length>80)undo.shift();strokes=next;redo=[];autosave();controls()}
 function finish(){if(draft?.points.length>1){const s=draft;draft=null;change([...strokes,s])}else{draft=null;controls()}}
 function cancel(){draft=null;drag=null;controls()}
-function setTool(t){cancel();tool=t;for(const b of document.querySelectorAll("[data-tool]"))b.classList.toggle("active",b.dataset.tool===t);canvas.style.cursor=t==="pan"?"grab":"crosshair";controls();autosave()}
+function setTool(t,persist=true){cancel();tool=t;for(const b of document.querySelectorAll("[data-tool]"))b.classList.toggle("active",b.dataset.tool===t);canvas.style.cursor=t==="pan"?"grab":"crosshair";controls();if(persist){storePreferences();autosave()}}
 function back(){cancel();if(undo.length){redo.push(strokes);strokes=undo.pop();autosave();controls()}}
 function forward(){cancel();if(redo.length){undo.push(strokes);strokes=redo.pop();autosave();controls()}}
 function segmentDistance(p,a,b){const dx=b.x-a.x,dy=b.y-a.y,t=clamp(((p.x-a.x)*dx+(p.y-a.y)*dy)/(dx*dx+dy*dy||1),0,1);return Math.hypot(p.x-a.x-t*dx,p.y-a.y-t*dy)}
@@ -77,7 +113,10 @@ canvas.addEventListener("pointercancel",cancel);canvas.addEventListener("dblclic
 canvas.addEventListener("wheel",e=>{if(!source||loading)return;e.preventDefault();const p=point(e),next=clamp(zoom*Math.exp(-e.deltaY*.0015),Math.min(.01,zoom),32),ratio=next/zoom;ox=p.x-(p.x-ox)*ratio;oy=p.y-(p.y-oy)*ratio;zoom=next;draw();autosave()},{passive:false});
 for(const b of document.querySelectorAll("[data-tool]"))b.onclick=()=>setTool(b.dataset.tool);
 $("finish").onclick=finish;$("undo").onclick=back;$("redo").onclick=forward;$("fit").onclick=()=>{fit();autosave()};$("actual").onclick=()=>{if(source){const q=world({x:cssW/2,y:cssH/2});zoom=1;ox=cssW/2-q.x;oy=cssH/2-q.y;draw();autosave()}};
-for(const id of ["show","opacity","alpha","snap","strokeAlpha","color","width"])$(id).oninput=()=>{updateOpacityLabels();draw();autosave()};
+for(const id of ["show","opacity","alpha","snap","strokeAlpha","color","width"])$(id).oninput=()=>{updateOpacityLabels();storePreferences();draw();autosave()};
+for(const k of Object.keys(QUALITY_DEFAULTS)){$(k).oninput=scheduleQuality;$(k).onchange=applyQualityInput}
+$("resetQuality").onclick=()=>{clearTimeout(qualityTimer);setQuality(QUALITY_DEFAULTS);storePreferences();draw();updateSuggestions();autosave()};
+$("suggestColors").onclick=()=>{clearTimeout(qualityTimer);setQuality(readQuality());storePreferences();draw();updateSuggestions();autosave()};
 function setOverlayPeekHidden(hidden){if(overlayPeekHidden===hidden)return;overlayPeekHidden=hidden;draw()}
 window.addEventListener("keydown",e=>{
  const k=e.key.toLowerCase();
@@ -93,10 +132,10 @@ window.addEventListener("keydown",e=>{
 });
 window.addEventListener("keyup",e=>{if(e.key.toLowerCase()==="h")setOverlayPeekHidden(false)});
 window.addEventListener("blur",()=>setOverlayPeekHidden(false));
-document.addEventListener("visibilitychange",()=>{if(document.hidden){setOverlayPeekHidden(false);if(source&&!loading)void flush()}});
+document.addEventListener("visibilitychange",()=>{if(document.hidden){setOverlayPeekHidden(false);clearTimeout(qualityTimer);setQuality(readQuality());storePreferences();if(source&&!loading)void flush()}});
 
 function validate(p){if(p?.format!=="graintracer-manual"||p.formatVersion!==1||!Array.isArray(p.strokes))throw Error("未対応のJSON形式です");if(!source||p.source?.fingerprint!==source.fingerprint||p.source.width!==source.width||p.source.height!==source.height)throw Error("先に同じ元画像を開いてください");return p.strokes.map(s=>{if(!/^#[0-9a-f]{6}$/i.test(s.color)||!Number.isFinite(s.width)||s.width<1||s.width>100||!Array.isArray(s.points)||s.points.length<2||s.points.some(q=>!Number.isFinite(q.x)||!Number.isFinite(q.y)||q.x<0||q.y<0||q.x>source.width||q.y>source.height))throw Error("不正な描画データ");return {color:s.color,width:s.width,opacity:strokeOpacity(s),points:s.points.map(q=>({x:q.x,y:q.y}))}})}
-$("image").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f||loading)return;loading=true;controls();const token=++generation;try{await flush();cancel();status("画像読み込み中…");let h,pc=document.createElement("canvas");if(/\.bmp$/i.test(f.name)||f.type==="image/bmp"){h=await parseBmpHeader(f);const p=await decodeBmpPreview(f,h,{maxWidth:2400,maxHeight:2400,onProgress:n=>status("BMP読み込み "+Math.round(n*100)+"%")});pc.width=p.width;pc.height=p.height;pc.getContext("2d").putImageData(p.imageData,0,0)}else{const im=await createImageBitmap(f);try{h={width:im.width,height:im.height,bitDepth:0};const p=computePreviewSize(h.width,h.height,2400,2400);pc.width=p.width;pc.height=p.height;pc.getContext("2d").drawImage(im,0,0,p.width,p.height)}finally{im.close()}}const fingerprint=await fingerprintSource(f,h);if(token!==generation)return;clearDetail();closeEts(ets);ets=null;bmpFile=h.rowStride?f:null;bmpHeader=h.rowStride?h:null;source={name:f.name,size:f.size,width:h.width,height:h.height,bitDepth:h.bitDepth,fingerprint};preview=pc;strokes=[];undo=[];redo=[];resetSaveState();$("empty").hidden=true;fit();let restored=false;try{const p=await loadAutosave(fingerprint);if(p){strokes=validate(p);applyWorkspace(p);restored=true;saveStatus("自動保存から復元"+(p.savedAt?" "+new Date(p.savedAt).toLocaleString("ja-JP"):""))}}catch(e){status("自動保存読込失敗: "+e.message)}status((restored?"自動保存から復元: ":"読込完了: ")+f.name+"（表示解像度 "+pc.width+"×"+pc.height+"）")}catch(err){status("読込失敗: "+err.message)}finally{loading=false;controls()}};
+$("image").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f||loading)return;loading=true;controls();const token=++generation;try{await flush();cancel();status("画像読み込み中…");let h,pc=document.createElement("canvas");if(/\.bmp$/i.test(f.name)||f.type==="image/bmp"){h=await parseBmpHeader(f);const p=await decodeBmpPreview(f,h,{maxWidth:2400,maxHeight:2400,onProgress:n=>status("BMP読み込み "+Math.round(n*100)+"%")});pc.width=p.width;pc.height=p.height;pc.getContext("2d").putImageData(p.imageData,0,0)}else{const im=await createImageBitmap(f);try{h={width:im.width,height:im.height,bitDepth:0};const p=computePreviewSize(h.width,h.height,2400,2400);pc.width=p.width;pc.height=p.height;pc.getContext("2d").drawImage(im,0,0,p.width,p.height)}finally{im.close()}}const fingerprint=await fingerprintSource(f,h);if(token!==generation)return;clearDetail();closeEts(ets);ets=null;bmpFile=h.rowStride?f:null;bmpHeader=h.rowStride?h:null;source={name:f.name,size:f.size,width:h.width,height:h.height,bitDepth:h.bitDepth,fingerprint};preview=pc;strokes=[];undo=[];redo=[];resetSaveState();$("empty").hidden=true;fit();let restored=false;try{const p=await loadAutosave(fingerprint);if(p){strokes=validate(p);applyWorkspace(p,{automatic:true});restored=true;saveStatus("自動保存から復元"+(p.savedAt?" "+new Date(p.savedAt).toLocaleString("ja-JP"):""))}}catch(e){status("自動保存読込失敗: "+e.message)}updateSuggestions();status((restored?"自動保存から復元: ":"読込完了: ")+f.name+"（表示解像度 "+pc.width+"×"+pc.height+"）")}catch(err){status("読込失敗: "+err.message)}finally{loading=false;controls()}};
 async function openVsi(choice){
  if(!choice||loading)return;loading=true;controls();let candidate=null;try{
   await flush();cancel();status("VSI/ETSヘッダーを解析中…");
@@ -109,8 +148,8 @@ async function openVsi(choice){
   clearDetail();closeEts(ets);ets=candidate;candidate=null;bmpFile=null;bmpHeader=null;
   source={name:choice.vsi?choice.vsi.name.replace(/\.vsi$/i,"")+"_stack"+choice.stack+"_"+choice.file.name:choice.file.name,size:choice.file.size,width:ets.width,height:ets.height,bitDepth:ets.bitDepth,fingerprint,format:"vsi-ets",sizeSource:ets.sizeSource,originKnown:ets.originKnown,stack:choice.stack};
   preview=p.canvas;strokes=[];undo=[];redo=[];resetSaveState();$("empty").hidden=true;fit();
-  let restored=false;try{const saved=await loadAutosave(fingerprint);if(saved){strokes=validate(saved);applyWorkspace(saved);restored=true;saveStatus("自動保存から復元"+(saved.savedAt?" "+new Date(saved.savedAt).toLocaleString("ja-JP"):""))}}catch(e){status("自動保存読込失敗: "+e.message)}
-  status((restored?"自動保存から復元: ":"ETS読込完了: ")+choice.label+" ｜ "+["非圧縮","","JPEG","JPEG 2000"][ets.compression]+" ｜ "+(ets.sizeSource==="tile-grid"?"寸法はタイル範囲（推定）":"画像寸法取得済み")+(ets.originKnown?"":"・原点未検証")+" ｜ 校正未取得");
+  let restored=false;try{const saved=await loadAutosave(fingerprint);if(saved){strokes=validate(saved);applyWorkspace(saved,{automatic:true});restored=true;saveStatus("自動保存から復元"+(saved.savedAt?" "+new Date(saved.savedAt).toLocaleString("ja-JP"):""))}}catch(e){status("自動保存読込失敗: "+e.message)}
+  updateSuggestions();status((restored?"自動保存から復元: ":"ETS読込完了: ")+choice.label+" ｜ "+["非圧縮","","JPEG","JPEG 2000"][ets.compression]+" ｜ "+(ets.sizeSource==="tile-grid"?"寸法はタイル範囲（推定）":"画像寸法取得済み")+(ets.originKnown?"":"・原点未検証")+" ｜ 校正未取得");
  }catch(e){closeEts(candidate);status("VSI読込失敗: "+e.message)}finally{loading=false;controls()}
 }
 function setVsiChoices(choices,summary){
@@ -136,10 +175,10 @@ $("vsiFolder").onchange=async e=>{
 $("etsFile").onchange=async e=>{const file=e.target.files?.[0];e.target.value="";if(file&&!loading)await setVsiChoices([{file,label:file.name,stack:null}],"検出: ETS 1 件（単体）")};
 $("vsiChoice").onchange=e=>{controls();if(e.target.value!=="")openVsi(vsiChoices[Number(e.target.value)])};
 $("openVsi").onclick=()=>{const value=$("vsiChoice").value;if(value!=="")openVsi(vsiChoices[Number(value)])};
-$("project").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f||loading)return;try{const p=JSON.parse(await f.text()),restored=validate(p);cancel();change(restored);applyWorkspace(p);autosave();status("JSON復元完了")}catch(err){status(err.message)}};
+$("project").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f||loading)return;try{const p=JSON.parse(await f.text()),restored=validate(p);cancel();change(restored);applyWorkspace(p);storePreferences();updateSuggestions();autosave();status("JSON復元完了")}catch(err){status(err.message)}};
 function download(blob,suffix,name=source.name){const a=document.createElement("a"),url=URL.createObjectURL(blob);a.href=url;a.download=name.replace(/\.[^.]+$/,"")+suffix;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),3000)}
-function saveProjectFile(){if(!source||loading)return;download(new Blob([JSON.stringify(snapshot())],{type:"application/json"}),".manual.json");void flush();status("作業JSONのダウンロードを開始しました")}
+function saveProjectFile(){if(!source||loading)return;clearTimeout(qualityTimer);setQuality(readQuality());storePreferences();download(new Blob([JSON.stringify(snapshot())],{type:"application/json"}),".manual.json");void flush();status("作業JSONのダウンロードを開始しました")}
 $("save").onclick=saveProjectFile;
 $("svg").onclick=()=>{const body=strokes.map(s=>'<polyline fill="none" stroke="'+s.color+'" stroke-width="'+s.width+'" stroke-opacity="'+strokeOpacity(s)+'" stroke-linecap="round" stroke-linejoin="round" points="'+s.points.map(p=>p.x+","+p.y).join(" ")+'"/>').join("\n");download(new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="'+source.width+'" height="'+source.height+'" viewBox="0 0 '+source.width+" "+source.height+'">'+body+"</svg>"],{type:"image/svg+xml"}),".boundaries.svg")};
 function png(composite){const name=source.name;const c=document.createElement("canvas");c.width=preview.width;c.height=preview.height;const g=c.getContext("2d");if(composite)g.drawImage(preview,0,0);g.scale(c.width/source.width,c.height/source.height);for(const s of strokes)path(g,s);c.toBlob(b=>{if(b)download(b,composite?".preview.png":".boundaries.preview.png",name);else status("PNG出力失敗")},"image/png")}
-$("png").onclick=()=>png(true);$("mask").onclick=()=>png(false);updateOpacityLabels();controls();window.grainTracerReady=true;status("準備完了：画像またはVSIフォルダを選択してください");
+$("png").onclick=()=>png(true);$("mask").onclick=()=>png(false);restorePreferences();updateOpacityLabels();updateQualityLabels();controls();window.grainTracerReady=true;status("準備完了：画像またはVSIフォルダを選択してください");
