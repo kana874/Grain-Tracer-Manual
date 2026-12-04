@@ -4,17 +4,21 @@
 #noticebar{display:flex;flex-wrap:wrap;gap:8px;padding:7px 12px;background:#263749;border-bottom:1px solid #49627c;font-size:13px}#notice{flex:1;overflow-wrap:anywhere}#notice.error{color:#ffadad}#detected,#saveState,#prefsState{color:#c4d8eb;font-size:12px}output{min-width:3ch;font-variant-numeric:tabular-nums}label:has(input:disabled){opacity:.5;cursor:default}
 #qualitybar{padding:6px 12px;background:#202833;border-bottom:1px solid #3b4552}#qualitybar summary{cursor:pointer;font-weight:600}#qualitybar .qualityrow{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:7px 0 2px}#colorSuggestions{display:inline-flex;flex-wrap:wrap;gap:4px}.suggestion{display:inline-flex;align-items:center;gap:5px;padding:4px 7px}.swatch{width:16px;height:16px;border:1px solid #94a3b8;border-radius:3px;display:inline-block}.qualityrow input[type=range]{width:86px}#suggestionHint{color:#b9c8d7;font-size:12px}
 </style></head><body>
-<header><h1>GrainTracer Manual <small class="hint">v0.2.5-alpha</small></h1>
+<header><h1>GrainTracer Manual <small class="hint">v0.2.6-alpha</small></h1>
 <label class="file">画像を開く<input id="image" type="file" accept=".bmp,.png,.jpg,.jpeg,.webp,image/bmp,image/png,image/jpeg,image/webp"></label>
 <label class="file">VSIフォルダを開く<input id="vsiFolder" type="file" webkitdirectory multiple></label><label class="file">ETS単体を開く<input id="etsFile" type="file" accept=".ets"></label><select id="vsiChoice" aria-label="VSI/ETS画像選択" disabled style="max-width:260px"><option value="">VSI/ETS画像を選択</option></select><button id="openVsi" disabled>選択画像を開く／再試行</button>
 <label class="file">作業を開く（JSON）<input id="project" type="file" accept=".json,application/json"></label>
 <button id="save" title="Ctrl+S">作業を保存（JSON）</button><button id="svg">SVG出力</button><button id="png">合成PNG（プレビュー）</button><button id="mask">透過PNG（プレビュー）</button></header>
 <div id="noticebar"><span id="notice" role="status" aria-live="polite">アプリを初期化中…</span><span id="detected"></span><span id="saveState" role="status">画像未選択</span><span id="prefsState" role="status">設定未保存</span></div>
 <div class="toolbar" aria-label="描画ツール">
-<button data-tool="free" class="active" title="B">ペン</button><button data-tool="poly" title="P">折れ線</button><button data-tool="line" title="L">直線</button><button data-tool="erase" title="E">線を削除</button><button data-tool="pan" title="M">移動</button>
+<button data-tool="free" class="active" title="B">ペン</button><button data-tool="poly" title="P">折れ線</button><button data-tool="line" title="L">直線</button><button data-tool="select" title="S：既存の線をクリックして選択">線を選択</button><button data-tool="erase" title="E">線を削除</button><button data-tool="pan" title="M">移動</button>
 <button id="finish">折れ線確定</button><button id="undo">戻す</button><button id="redo">やり直す</button><button id="fit">全体表示</button><button id="actual">原寸</button><span class="sep"></span>
-<label>色 <input id="color" type="color" value="#ff3030"></label><label>線幅（原画像px） <input id="width" type="number" min="1" max="100" value="3" style="width:65px"></label>
+<label>色 <input id="color" type="color" value="#ff3030"></label><label>新規線幅（原画像px） <input id="width" type="number" min="1" max="100" value="3" style="width:65px"></label>
 <label title="新しく描く線に保存される不透明度">線の不透明度 <input id="strokeAlpha" type="range" min="0" max="100" value="100"><output id="strokeAlphaValue">100%</output></label><label><input id="snap" type="checkbox" checked>端点吸着</label><label title="Hキーを押している間だけ粒界を一時非表示"><input id="show" type="checkbox" checked>粒界表示</label><label title="表示のみ">画像表示 <input id="opacity" type="range" min="0" max="100" value="100"><output id="opacityValue">100%</output></label><label title="描画済みの全粒界に適用する表示専用の不透明度">粒界全体表示 <input id="alpha" type="range" min="0" max="100" value="100"><output id="alphaValue">100%</output></label></div>
+<div class="toolbar" aria-label="既存線の太さ編集">
+<label title="既存線に適用する原画像px単位の太さ">既存線幅 <input id="editWidth" type="number" min="1" max="100" step="any" value="3" style="width:72px"> px</label>
+<button id="applyWidthSelected" disabled>選択線に適用</button><button id="applyWidthAll" disabled>全線に適用</button><span id="strokeSelection" class="hint" role="status">選択なし</span><span class="hint">Sキーまたは「線を選択」→ 線をクリック。全線変更は選択不要。</span>
+</div>
 <details id="qualitybar" open><summary>画質調整・線色サジェスト（原画像は変更しません）</summary><div class="qualityrow">
 <label>明度 <input id="brightness" type="range" min="-50" max="50" value="0"><output id="brightnessValue">0</output></label>
 <label>コントラスト <input id="contrast" type="range" min="-50" max="50" value="0"><output id="contrastValue">0</output></label>
