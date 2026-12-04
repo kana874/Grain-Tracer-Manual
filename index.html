@@ -3,31 +3,47 @@
 *{box-sizing:border-box}body{margin:0;background:#151a21;color:#e6edf3;font:14px system-ui,sans-serif;height:100dvh;display:flex;flex-direction:column}header,.toolbar,footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:9px 12px;background:#202833;border-bottom:1px solid #3b4552}header h1{font-size:17px;margin:0 12px 0 0}button,.file,select,input[type=number]{font:inherit;background:#303b49;color:inherit;border:1px solid #526171;border-radius:5px;padding:7px 10px;cursor:pointer}button:disabled{opacity:.4;cursor:default}button.active{background:#155eab;border-color:#73b8ff}button:hover:not(:disabled),.file:hover{background:#405168}input[type=file]{display:none}input[type=color]{width:36px;height:30px;padding:1px;background:transparent;border:1px solid #526171}input[type=range]{width:100px;vertical-align:middle}label{display:inline-flex;gap:5px;align-items:center}main{flex:1;min-height:0;display:flex;position:relative;overflow:hidden}#view{width:100%;height:100%;display:block;touch-action:none;cursor:crosshair;background:#10141a}#empty{position:absolute;inset:0;display:grid;place-content:center;text-align:center;pointer-events:none;color:#aab9c9}#empty[hidden]{display:none}footer{border-top:1px solid #3b4552;border-bottom:0;font-size:12px;color:#b9c8d7}#status{flex:1;min-width:160px}#info{font-variant-numeric:tabular-nums}.sep{height:25px;border-left:1px solid #526171}.hint{font-size:12px;color:#aab9c9}@media(max-width:650px){header,.toolbar{padding:5px;gap:5px}button,.file{padding:6px}header h1{width:100%}.hint{display:none}}
 #noticebar{display:flex;flex-wrap:wrap;gap:8px;padding:7px 12px;background:#263749;border-bottom:1px solid #49627c;font-size:13px}#notice{flex:1;overflow-wrap:anywhere}#notice.error{color:#ffadad}#detected,#saveState,#prefsState{color:#c4d8eb;font-size:12px}output{min-width:3ch;font-variant-numeric:tabular-nums}label:has(input:disabled){opacity:.5;cursor:default}
 #qualitybar{padding:6px 12px;background:#202833;border-bottom:1px solid #3b4552}#qualitybar summary{cursor:pointer;font-weight:600}#qualitybar .qualityrow{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:7px 0 2px}#colorSuggestions{display:inline-flex;flex-wrap:wrap;gap:4px}.suggestion{display:inline-flex;align-items:center;gap:5px;padding:4px 7px}.swatch{width:16px;height:16px;border:1px solid #94a3b8;border-radius:3px;display:inline-block}.qualityrow input[type=range]{width:86px}#suggestionHint{color:#b9c8d7;font-size:12px}
+/* Compact Office-style ribbon; panels scroll horizontally instead of taking extra height. */
+[hidden]{display:none!important}
+#titlebar{flex:0 0 auto;padding:4px 10px;min-height:34px;gap:8px;flex-wrap:nowrap}
+#titlebar h1{font-size:15px;white-space:nowrap;margin:0;overflow:hidden;text-overflow:ellipsis}
+.quick-tools{display:flex;gap:4px;flex-shrink:0}.quick-tools button{padding:3px 8px;font-size:12px}
+.active-tool-label{margin-left:auto;font-size:12px;color:#b9c8d7;white-space:nowrap}
+#ribbon{flex:0 0 auto;background:#202833;border-bottom:1px solid #3b4552;min-width:0}
+#ribbon-nav{display:flex;align-items:center;gap:4px;border-bottom:1px solid #3b4552;padding:0 7px}
+#ribbonTabs{display:flex;flex:1;min-width:0;overflow-x:auto;scrollbar-width:thin;gap:2px}
+#ribbonTabs button{white-space:nowrap;border:0;background:transparent;border-radius:4px 4px 0 0;border-bottom:2px solid transparent;padding:6px 13px}
+#ribbonTabs button[aria-selected=true]{background:#303c4b;border-bottom-color:#72b7ff;color:#fff}
+#toggleRibbon{font-size:12px;padding:3px 7px;white-space:nowrap;flex-shrink:0}
+.ribbon-panel{display:flex;align-items:stretch;gap:0;padding:5px 6px 3px;overflow-x:auto;scrollbar-width:thin;min-width:0}
+.ribbon-group{flex:0 0 auto;display:flex;flex-direction:column;justify-content:space-between;padding:0 7px;border-right:1px solid #47515e;gap:3px}
+.ribbon-group:last-child{border-right:0}
+.ribbon-controls{display:flex;align-items:center;gap:5px;min-height:32px;white-space:nowrap}
+.ribbon-controls button,.ribbon-controls .file,.ribbon-controls select{padding:5px 8px;font-size:12px}
+.ribbon-controls label{font-size:12px;white-space:nowrap}
+.ribbon-controls input[type=range]{width:74px}
+.ribbon-label{text-align:center;font-size:10px;color:#9facbc;line-height:1.2}
+#noticebar{flex:0 0 auto;padding:3px 8px;gap:8px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin;font-size:12px}
+#notice{min-width:160px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#notice.error{white-space:normal;overflow-wrap:anywhere}
+#detected,#saveState,#prefsState{white-space:nowrap}
+footer{flex:0 0 auto;flex-wrap:nowrap;padding:4px 8px;overflow-x:auto;scrollbar-width:thin;white-space:nowrap}
+#status{min-width:100px;overflow:hidden;text-overflow:ellipsis}#info{white-space:nowrap}
+main{flex:1 1 0;min-height:0}
+@media(max-width:650px){#titlebar h1{width:auto;font-size:13px}#titlebar .active-tool-label{display:none}#ribbonTabs button{padding:6px 8px}#toggleRibbon{font-size:11px}.ribbon-panel{padding:4px}.ribbon-controls .hint{display:inline}#noticebar{font-size:11px}}
 </style></head><body>
-<header><h1>GrainTracer Manual <small class="hint">v0.2.6-alpha</small></h1>
-<label class="file">画像を開く<input id="image" type="file" accept=".bmp,.png,.jpg,.jpeg,.webp,image/bmp,image/png,image/jpeg,image/webp"></label>
-<label class="file">VSIフォルダを開く<input id="vsiFolder" type="file" webkitdirectory multiple></label><label class="file">ETS単体を開く<input id="etsFile" type="file" accept=".ets"></label><select id="vsiChoice" aria-label="VSI/ETS画像選択" disabled style="max-width:260px"><option value="">VSI/ETS画像を選択</option></select><button id="openVsi" disabled>選択画像を開く／再試行</button>
-<label class="file">作業を開く（JSON）<input id="project" type="file" accept=".json,application/json"></label>
-<button id="save" title="Ctrl+S">作業を保存（JSON）</button><button id="svg">SVG出力</button><button id="png">合成PNG（プレビュー）</button><button id="mask">透過PNG（プレビュー）</button></header>
+<header id="titlebar"><h1>GrainTracer Manual <small class="hint">v0.2.7-alpha</small></h1><div class="quick-tools" aria-label="クイック操作"><button id="save" title="Ctrl+S">保存</button><button id="undo">戻す</button><button id="redo">やり直す</button></div><span id="activeToolLabel" class="active-tool-label">ツール：ペン</span></header>
+<div id="ribbon" aria-label="操作リボン">
+<div id="ribbon-nav"><div id="ribbonTabs" role="tablist" aria-label="メニュー"><button id="tab-file" data-ribbon-tab="file" role="tab" aria-controls="panel-file" aria-selected="true" tabindex="0">ファイル</button><button id="tab-draw" data-ribbon-tab="draw" role="tab" aria-controls="panel-draw" aria-selected="false" tabindex="-1">描画</button><button id="tab-edit" data-ribbon-tab="edit" role="tab" aria-controls="panel-edit" aria-selected="false" tabindex="-1">線の編集</button><button id="tab-view" data-ribbon-tab="view" role="tab" aria-controls="panel-view" aria-selected="false" tabindex="-1">表示</button><button id="tab-quality" data-ribbon-tab="quality" role="tab" aria-controls="panel-quality" aria-selected="false" tabindex="-1">画質調整</button></div><button id="toggleRibbon" type="button" aria-controls="ribbonPanels" aria-expanded="true" title="Ctrl+F1：リボンの表示／折りたたみ">リボンを折りたたむ ▴</button></div>
+<div id="ribbonPanels">
+<section class="ribbon-panel" id="panel-file" role="tabpanel" aria-labelledby="tab-file"><div class="ribbon-group"><div class="ribbon-controls"><label class="file">画像を開く<input id="image" type="file" accept=".bmp,.png,.jpg,.jpeg,.webp,image/bmp,image/png,image/jpeg,image/webp"></label><label class="file">VSIフォルダを開く<input id="vsiFolder" type="file" webkitdirectory multiple></label><label class="file">ETS単体を開く<input id="etsFile" type="file" accept=".ets"></label><select id="vsiChoice" aria-label="VSI/ETS画像選択" disabled style="max-width:260px"><option value="">VSI/ETS画像を選択</option></select><button id="openVsi" disabled>選択画像を開く／再試行</button></div><div class="ribbon-label">画像を開く</div></div><div class="ribbon-group"><div class="ribbon-controls"><label class="file">作業を開く（JSON）<input id="project" type="file" accept=".json,application/json"></label><button id="svg">SVG出力</button><button id="png">合成PNG（プレビュー）</button><button id="mask">透過PNG（プレビュー）</button></div><div class="ribbon-label">作業・出力</div></div></section>
+<section class="ribbon-panel" id="panel-draw" role="tabpanel" aria-labelledby="tab-draw" hidden><div class="ribbon-group"><div class="ribbon-controls"><button data-tool="free" class="active" title="B">ペン</button><button data-tool="poly" title="P">折れ線</button><button data-tool="line" title="L">直線</button><button data-tool="erase" title="E">線を削除</button><button data-tool="pan" title="M">移動</button><button id="finish">折れ線確定</button></div><div class="ribbon-label">描画ツール</div></div><div class="ribbon-group"><div class="ribbon-controls"><label>色 <input id="color" type="color" value="#ff3030"></label><label>新規線幅（原画像px） <input id="width" type="number" min="1" max="100" value="3" style="width:65px"></label><label title="新しく描く線に保存される不透明度">線の不透明度 <input id="strokeAlpha" type="range" min="0" max="100" value="100"><output id="strokeAlphaValue">100%</output></label><label><input id="snap" type="checkbox" checked>端点吸着</label></div><div class="ribbon-label">新規線の設定</div></div></section>
+<section class="ribbon-panel" id="panel-edit" role="tabpanel" aria-labelledby="tab-edit" hidden><div class="ribbon-group"><div class="ribbon-controls"><button data-tool="select" title="S：既存の線をクリックして選択">線を選択</button><label title="既存線に適用する原画像px単位の太さ">既存線幅 <input id="editWidth" type="number" min="1" max="100" step="any" value="3" style="width:72px"> px</label><button id="applyWidthSelected" disabled>選択線に適用</button><button id="applyWidthAll" disabled>全線に適用</button><span id="strokeSelection" class="hint" role="status">選択なし</span></div><div class="ribbon-label">既存線の太さ</div></div></section>
+<section class="ribbon-panel" id="panel-view" role="tabpanel" aria-labelledby="tab-view" hidden><div class="ribbon-group"><div class="ribbon-controls"><button id="fit">全体表示</button><button id="actual">原寸</button></div><div class="ribbon-label">表示倍率</div></div><div class="ribbon-group"><div class="ribbon-controls"><label title="Hキーを押している間だけ粒界を一時非表示"><input id="show" type="checkbox" checked>粒界表示</label><label title="表示のみ">画像表示 <input id="opacity" type="range" min="0" max="100" value="100"><output id="opacityValue">100%</output></label><label title="描画済みの全粒界に適用する表示専用の不透明度">粒界全体表示 <input id="alpha" type="range" min="0" max="100" value="100"><output id="alphaValue">100%</output></label></div><div class="ribbon-label">レイヤー表示</div></div></section>
+<section class="ribbon-panel" id="panel-quality" role="tabpanel" aria-labelledby="tab-quality" hidden><div class="ribbon-group"><div class="ribbon-controls"><label>明度 <input id="brightness" type="range" min="-50" max="50" value="0"><output id="brightnessValue">0</output></label><label>コントラスト <input id="contrast" type="range" min="-50" max="50" value="0"><output id="contrastValue">0</output></label><label>彩度 <input id="saturation" type="range" min="-100" max="100" value="0"><output id="saturationValue">0</output></label><label>シャープネス <input id="sharpness" type="range" min="0" max="100" value="0"><output id="sharpnessValue">0</output></label><button id="resetQuality">画質リセット</button></div><div class="ribbon-label">画像補正（表示のみ）</div></div><div class="ribbon-group"><div class="ribbon-controls"><button id="suggestColors">線色を再提案</button><span id="colorSuggestions"></span><span id="suggestionHint">画像を開くと候補を表示します</span></div><div class="ribbon-label">線色候補</div></div></section>
+</div></div>
 <div id="noticebar"><span id="notice" role="status" aria-live="polite">アプリを初期化中…</span><span id="detected"></span><span id="saveState" role="status">画像未選択</span><span id="prefsState" role="status">設定未保存</span></div>
-<div class="toolbar" aria-label="描画ツール">
-<button data-tool="free" class="active" title="B">ペン</button><button data-tool="poly" title="P">折れ線</button><button data-tool="line" title="L">直線</button><button data-tool="select" title="S：既存の線をクリックして選択">線を選択</button><button data-tool="erase" title="E">線を削除</button><button data-tool="pan" title="M">移動</button>
-<button id="finish">折れ線確定</button><button id="undo">戻す</button><button id="redo">やり直す</button><button id="fit">全体表示</button><button id="actual">原寸</button><span class="sep"></span>
-<label>色 <input id="color" type="color" value="#ff3030"></label><label>新規線幅（原画像px） <input id="width" type="number" min="1" max="100" value="3" style="width:65px"></label>
-<label title="新しく描く線に保存される不透明度">線の不透明度 <input id="strokeAlpha" type="range" min="0" max="100" value="100"><output id="strokeAlphaValue">100%</output></label><label><input id="snap" type="checkbox" checked>端点吸着</label><label title="Hキーを押している間だけ粒界を一時非表示"><input id="show" type="checkbox" checked>粒界表示</label><label title="表示のみ">画像表示 <input id="opacity" type="range" min="0" max="100" value="100"><output id="opacityValue">100%</output></label><label title="描画済みの全粒界に適用する表示専用の不透明度">粒界全体表示 <input id="alpha" type="range" min="0" max="100" value="100"><output id="alphaValue">100%</output></label></div>
-<div class="toolbar" aria-label="既存線の太さ編集">
-<label title="既存線に適用する原画像px単位の太さ">既存線幅 <input id="editWidth" type="number" min="1" max="100" step="any" value="3" style="width:72px"> px</label>
-<button id="applyWidthSelected" disabled>選択線に適用</button><button id="applyWidthAll" disabled>全線に適用</button><span id="strokeSelection" class="hint" role="status">選択なし</span><span class="hint">Sキーまたは「線を選択」→ 線をクリック。全線変更は選択不要。</span>
-</div>
-<details id="qualitybar" open><summary>画質調整・線色サジェスト（原画像は変更しません）</summary><div class="qualityrow">
-<label>明度 <input id="brightness" type="range" min="-50" max="50" value="0"><output id="brightnessValue">0</output></label>
-<label>コントラスト <input id="contrast" type="range" min="-50" max="50" value="0"><output id="contrastValue">0</output></label>
-<label>彩度 <input id="saturation" type="range" min="-100" max="100" value="0"><output id="saturationValue">0</output></label>
-<label>シャープネス <input id="sharpness" type="range" min="0" max="100" value="0"><output id="sharpnessValue">0</output></label>
-<button id="resetQuality">画質リセット</button><span class="sep"></span><button id="suggestColors">線色を再提案</button><span id="colorSuggestions"></span><span id="suggestionHint">画像を開くと候補を表示します</span>
-</div></details>
 <main><canvas id="view" aria-label="結晶粒界描画キャンバス"></canvas><div id="empty">画像ファイルを開いてください<br>元画像は変更されません</div></main>
-<footer><span id="status" role="status">準備完了</span><span id="info"></span><span class="hint">ホイール：拡大縮小／中ボタン・M：移動／H長押し：粒界一時非表示／Enter：折れ線確定／Esc：取消／Ctrl+S：保存</span></footer>
+<footer><span id="status" role="status">準備完了</span><span id="info"></span><span class="hint">ホイール：拡大縮小／中ボタン・M：移動／H長押し：粒界一時非表示／Enter：折れ線確定／Esc：取消／Ctrl+S：保存／Ctrl+F1：リボン</span></footer>
 <script>
 (function(){
  const notice=document.getElementById("notice");
@@ -454,10 +470,11 @@ const $=id=>document.getElementById(id), canvas=$("view"), ctx=canvas.getContext
 let ets=null,vsiChoices=[];
 let bmpFile=null,bmpHeader=null,detail=null,detailKey='',detailTimer=0,detailAbort=null;
 let selectedStroke=-1;
+const RIBBON_KEY="GrainTracerManual.ribbon.v1",RIBBON_TABS=["file","draw","edit","view","quality"];let ribbonTab="file",ribbonCollapsed=false;
 let overlayPeekHidden=false, saveChain=Promise.resolve(), saveRevision=0;
 const PREF_KEY="GrainTracerManual.preferences.v1";let hasPreferences=false, quality={...QUALITY_DEFAULTS},qualityTimer=0,qualityCache=new WeakMap();
 let source=null, preview=null, strokes=[], undo=[], redo=[], tool="free", draft=null, drag=null, cursor=null, zoom=1, ox=0, oy=0, cssW=1,cssH=1,dpr=1, generation=0, timer=0, frame=0, loading=false;
-const status=s=>{ $("status").textContent=s; $("notice").textContent=s; $("notice").classList.toggle("error",/失敗|エラー|見つかりません|未対応/.test(s)); if(!source)$("empty").textContent=s; }, clamp=(v,a,b)=>Math.max(a,Math.min(b,v)), dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+const status=s=>{ $("status").textContent=s; $("notice").textContent=s; $("notice").title=s; $("notice").classList.toggle("error",/失敗|エラー|見つかりません|未対応/.test(s)); if(!source)$("empty").textContent=s; }, clamp=(v,a,b)=>Math.max(a,Math.min(b,v)), dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
 const style=()=>({color:$("color").value,width:clamp(Number($("width").value)||1,1,100),opacity:clamp(Number($("strokeAlpha").value)/100,0,1)});
 const point=e=>{const r=canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top}};
 const world=p=>({x:clamp((p.x-ox)/zoom,0,source.width),y:clamp((p.y-oy)/zoom,0,source.height)});
@@ -500,7 +517,7 @@ function applyQualityInput(){clearTimeout(qualityTimer);setQuality(readQuality()
 function scheduleQuality(){updateQualityLabels();clearTimeout(qualityTimer);qualityTimer=setTimeout(applyQualityInput,120)}
 function render(){frame=0;ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,cssW,cssH);if(!source||!preview)return;ctx.save();ctx.translate(ox,oy);ctx.scale(zoom,zoom);ctx.beginPath();ctx.rect(0,0,source.width,source.height);ctx.clip();ctx.globalAlpha=+$("opacity").value/100;ctx.imageSmoothingEnabled=zoom<1;ctx.drawImage(adjustedImage(preview),0,0,source.width,source.height);if(detail){ctx.clearRect(detail.x,detail.y,detail.width,detail.height);ctx.drawImage(adjustedImage(detail.canvas),detail.x,detail.y,detail.width,detail.height);}ctx.globalAlpha=+$("alpha").value/100;if($("show").checked&&!overlayPeekHidden){for(const s of strokes)path(ctx,s);if(tool==="select"&&strokes[selectedStroke])drawSelection(ctx,strokes[selectedStroke]);if(draft){path(ctx,draft);if(tool==="poly"&&cursor){ctx.setLineDash([5/zoom,4/zoom]);path(ctx,{...draft,points:[draft.points.at(-1),snap(world(cursor))]});ctx.setLineDash([])}}}ctx.restore();$("info").textContent=source.width.toLocaleString()+" × "+source.height.toLocaleString()+" px ｜ "+Math.round(zoom*100)+"% ｜ "+strokes.length+" 本"+(overlayPeekHidden?" ｜ 粒界一時非表示（H）":"")+(detail?(ets?" ｜ ETS L"+detail.level:" ｜ BMP詳細表示"):"");requestDetail()}
 function draw(){if(!frame)frame=requestAnimationFrame(render)}
-function controls(){if(loading){overlayPeekHidden=false;selectedStroke=-1;}updateStrokeEditControls();for(const id of ["image","vsiFolder","etsFile","project"])$(id).disabled=loading;$("vsiChoice").disabled=loading||!vsiChoices.length;$("openVsi").disabled=loading||!vsiChoices.length||$("vsiChoice").value==="";for(const id of ["save","svg","png","mask","fit","actual"])$(id).disabled=!source||loading;$("undo").disabled=!undo.length||loading;$("redo").disabled=!redo.length||loading;$("finish").disabled=!draft||tool!=="poly"||loading;draw()}
+function controls(){updateActiveToolLabel();if(loading){overlayPeekHidden=false;selectedStroke=-1;}updateStrokeEditControls();for(const id of ["image","vsiFolder","etsFile","project"])$(id).disabled=loading;$("vsiChoice").disabled=loading||!vsiChoices.length;$("openVsi").disabled=loading||!vsiChoices.length||$("vsiChoice").value==="";for(const id of ["save","svg","png","mask","fit","actual"])$(id).disabled=!source||loading;$("undo").disabled=!undo.length||loading;$("redo").disabled=!redo.length||loading;$("finish").disabled=!draft||tool!=="poly"||loading;draw()}
 function fit(){if(!source)return;zoom=Math.min(cssW/source.width,cssH/source.height)*.96;ox=(cssW-source.width*zoom)/2;oy=(cssH-source.height*zoom)/2;draw()}
 function resize(){const r=canvas.getBoundingClientRect(),oldW=cssW,oldH=cssH;cssW=Math.max(1,r.width);cssH=Math.max(1,r.height);dpr=Math.min(devicePixelRatio||1,2);canvas.width=Math.round(cssW*dpr);canvas.height=Math.round(cssH*dpr);ox+=(cssW-oldW)/2;oy+=(cssH-oldH)/2;draw()}
 new ResizeObserver(resize).observe(canvas);
@@ -549,6 +566,7 @@ function resetSaveState(){++saveRevision;saveStatus("新規作業：未保存")}
 function change(next){selectedStroke=-1;undo.push(strokes);if(undo.length>80)undo.shift();strokes=next;redo=[];autosave();controls()}
 function finish(){if(draft?.points.length>1){const s=draft;draft=null;change([...strokes,s])}else{draft=null;controls()}}
 function cancel(){draft=null;drag=null;selectedStroke=-1;controls()}
+function updateActiveToolLabel(){$("activeToolLabel").textContent="ツール："+({free:"ペン",poly:"折れ線",line:"直線",erase:"線を削除",pan:"移動",select:"線を選択"}[tool]||tool)}
 function setTool(t,persist=true){cancel();tool=t;if(t==="select")$("editWidth").value=String(style().width);for(const b of document.querySelectorAll("[data-tool]"))b.classList.toggle("active",b.dataset.tool===t);canvas.style.cursor=t==="pan"?"grab":t==="select"?"default":"crosshair";controls();if(persist){storePreferences();autosave()}}
 function back(){cancel();if(undo.length){redo.push(strokes);strokes=undo.pop();autosave();controls()}}
 function forward(){cancel();if(redo.length){undo.push(strokes);strokes=redo.pop();autosave();controls()}}
@@ -603,9 +621,33 @@ for(const id of ["show","opacity","alpha","snap","strokeAlpha","color","width"])
 for(const k of Object.keys(QUALITY_DEFAULTS)){$(k).oninput=scheduleQuality;$(k).onchange=applyQualityInput}
 $("resetQuality").onclick=()=>{clearTimeout(qualityTimer);setQuality(QUALITY_DEFAULTS);storePreferences();draw();updateSuggestions();autosave()};
 $("suggestColors").onclick=()=>{clearTimeout(qualityTimer);setQuality(readQuality());storePreferences();draw();updateSuggestions();autosave()};
+function saveRibbon(){try{localStorage.setItem(RIBBON_KEY,JSON.stringify({tab:ribbonTab,collapsed:ribbonCollapsed}))}catch{}}
+function updateRibbon(persist=true){
+ for(const id of RIBBON_TABS){const active=id===ribbonTab,b=$("tab-"+id);b.setAttribute("aria-selected",String(active));b.tabIndex=active?0:-1;$("panel-"+id).hidden=!active}
+ $("ribbonPanels").hidden=ribbonCollapsed;
+ $("toggleRibbon").setAttribute("aria-expanded",String(!ribbonCollapsed));
+ $("toggleRibbon").textContent=ribbonCollapsed?"リボンを展開 ▾":"リボンを折りたたむ ▴";
+ if(persist)saveRibbon();
+}
+function selectRibbon(id,{focus=false}={}){
+ if(!RIBBON_TABS.includes(id))return;
+ ribbonTab=id;ribbonCollapsed=false;updateRibbon();
+ if(focus)$("tab-"+id).focus();
+}
+function toggleRibbon(){ribbonCollapsed=!ribbonCollapsed;updateRibbon()}
+function initRibbon(){
+ try{const s=JSON.parse(localStorage.getItem(RIBBON_KEY)||"null");if(RIBBON_TABS.includes(s?.tab))ribbonTab=s.tab;if(typeof s?.collapsed==="boolean")ribbonCollapsed=s.collapsed}catch{}
+ for(const id of RIBBON_TABS){
+  const b=$("tab-"+id);b.onclick=()=>selectRibbon(id);
+  b.ondblclick=()=>{ribbonCollapsed=true;updateRibbon()};
+  b.onkeydown=e=>{const i=RIBBON_TABS.indexOf(id);const next=e.key==="ArrowRight"?RIBBON_TABS[(i+1)%RIBBON_TABS.length]:e.key==="ArrowLeft"?RIBBON_TABS[(i+RIBBON_TABS.length-1)%RIBBON_TABS.length]:e.key==="Home"?RIBBON_TABS[0]:e.key==="End"?RIBBON_TABS.at(-1):null;if(next){e.preventDefault();e.stopPropagation();selectRibbon(next,{focus:true})}}
+ }
+ $("toggleRibbon").onclick=toggleRibbon;updateRibbon(false);
+}
 function setOverlayPeekHidden(hidden){if(overlayPeekHidden===hidden)return;overlayPeekHidden=hidden;draw()}
 window.addEventListener("keydown",e=>{
  const k=e.key.toLowerCase();
+ if((e.ctrlKey||e.metaKey)&&k==="f1"){e.preventDefault();if(!e.repeat)toggleRibbon();return}
  const editing=e.target?.closest?.("input,textarea,select,[contenteditable]:not([contenteditable=false])");
  if(!loading&&(e.ctrlKey||e.metaKey)&&k==="s"&&source){e.preventDefault();saveProjectFile();return}
  if(editing||loading)return;
@@ -667,7 +709,7 @@ function saveProjectFile(){if(!source||loading)return;clearTimeout(qualityTimer)
 $("save").onclick=saveProjectFile;
 $("svg").onclick=()=>{const body=strokes.map(s=>'<polyline fill="none" stroke="'+s.color+'" stroke-width="'+s.width+'" stroke-opacity="'+strokeOpacity(s)+'" stroke-linecap="round" stroke-linejoin="round" points="'+s.points.map(p=>p.x+","+p.y).join(" ")+'"/>').join("\n");download(new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="'+source.width+'" height="'+source.height+'" viewBox="0 0 '+source.width+" "+source.height+'">'+body+"</svg>"],{type:"image/svg+xml"}),".boundaries.svg")};
 function png(composite){const name=source.name;const c=document.createElement("canvas");c.width=preview.width;c.height=preview.height;const g=c.getContext("2d");if(composite)g.drawImage(preview,0,0);g.scale(c.width/source.width,c.height/source.height);for(const s of strokes)path(g,s);c.toBlob(b=>{if(b)download(b,composite?".preview.png":".boundaries.preview.png",name);else status("PNG出力失敗")},"image/png")}
-$("png").onclick=()=>png(true);$("mask").onclick=()=>png(false);restorePreferences();updateOpacityLabels();updateQualityLabels();controls();window.grainTracerReady=true;status("準備完了：画像またはVSIフォルダを選択してください");
+$("png").onclick=()=>png(true);$("mask").onclick=()=>png(false);initRibbon();restorePreferences();updateOpacityLabels();updateQualityLabels();controls();window.grainTracerReady=true;status("準備完了：画像またはVSIフォルダを選択してください");
 
 })();
 </script></body></html>
