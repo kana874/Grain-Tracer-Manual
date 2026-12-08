@@ -9,7 +9,7 @@ let tiffFile=null,tiffHeader=null,originalImageFile=null;
 let resultExportBusy=false;
 let bmpFile=null,bmpHeader=null,detail=null,detailKey='',detailTimer=0,detailAbort=null;
 let selectedStroke=-1;
-const RIBBON_KEY="GrainTracerManual.ribbon.v1",RIBBON_TABS=["file","draw","edit","view","quality","measure","plan"];let ribbonTab="file",ribbonCollapsed=false;
+const RIBBON_KEY="GrainTracerManual.ribbon.v1",RIBBON_TABS=["file","draw","edit","view","quality","scale","measure","plan"];let ribbonTab="file",ribbonCollapsed=false;
 let overlayPeekHidden=false, saveChain=Promise.resolve(), saveRevision=0;
 const PREF_KEY="GrainTracerManual.preferences.v1";let hasPreferences=false, quality={...QUALITY_DEFAULTS},qualityTimer=0,qualityCache=new WeakMap();
 let source=null, preview=null, strokes=[], undo=[], redo=[], tool="free", draft=null, drag=null, cursor=null, zoom=1, ox=0, oy=0, cssW=1,cssH=1,dpr=1, generation=0, timer=0, frame=0, loading=false;
@@ -173,6 +173,8 @@ function updateMeasurement(){
  for(const id of ["calX","calY","applyCal","presetCal","clearCal","showMeasure","measureCsv","resetCounts","scalePick","scaleLength","scaleUnit","mergeTolerance"])$(id).disabled=!enabled;
  $("measureCsv").disabled=!enabled||resultExportBusy;$("autoCal").disabled=!enabled||!validCalibration(autoCalibration);$("scaleApply").disabled=!enabled||!scalePicking||scalePoints.length!==2;$("scaleCancel").disabled=!scalePicking;$("scaleStatus").textContent=scalePicking?(scalePoints.length===2?"選択距離 "+dist(scalePoints[0],scalePoints[1]).toFixed(2)+" px":"スケールバーの"+(scalePoints.length+1)+"点目をクリック"):"スケールバー校正（正方画素を仮定）";
  $("calStatus").textContent=calibration?"校正: "+calibration.label+"（X "+calibration.x+" / Y "+calibration.y+" µm/px）":"未校正（pxのみ）";
+ const sharedStatus=calibration?"校正済み：X "+Number(calibration.x.toPrecision(8))+" / Y "+Number(calibration.y.toPrecision(8))+" µm/px":"未校正（pxのみ・M値なし）";
+ for(const id of ["measureCalStatus","planCalStatus"]){$(id).textContent=sharedStatus;$(id).title=$("calStatus").textContent}
  const rows=measurementRows(),unit=calibration?"µm":"px";
  const warning=source?.format==="vsi-ets"&&(source.sizeSource==="tile-grid"||!source.originKnown)?" ｜ VSI寸法・原点要確認":"";
  $("measureSummary").textContent=rows.length?"全方向 "+formatMean(meanLength(rows))+formatMacro(meanLength(rows))+" ｜ 横 "+formatMean(meanLength(rows.slice(0,3)))+formatMacro(meanLength(rows.slice(0,3)))+" ｜ 縦 "+formatMean(meanLength(rows.slice(3)))+formatMacro(meanLength(rows.slice(3)))+" ｜ 合計 "+rows.reduce((n,l)=>n+l.used,0)+" 交点"+warning:"画像を開いてください";
@@ -328,7 +330,7 @@ function updatePlan(){
  $("planDensity").textContent=m&&calibration&&!plan.stale?"粒数密度 "+fmt(m.density)+" 個/mm² ｜ 参考 M "+fmt(m.M):"粒数密度・M —";
  const action={inside:"粒界線だけで閉じた粒の中をクリック",edge:"画像の四辺に接する粒の中をクリック",remove:"削除するマーカーをクリック"}[planMode];
  const flags=[planBusy?"自動検出中":action,plan.stale?"粒界変更あり：再検出してください":plan.marks.length?(plan.verified?"目視確認済み":"暫定結果：粒界とマーカーを目視確認"):null,plan.raster?"原画像走査 "+plan.raster:null,m&&m.effective>0&&m.effective<50?"少数粒：追加視野を検討":null];
- $("planStatus").textContent=flags.filter(Boolean).join(" ｜ ")||"画像全域：内部粒1、画像端に接する粒0.5（角も0.5）。校正は粒径測定タブで共通設定。";
+ $("planStatus").textContent=flags.filter(Boolean).join(" ｜ ")||"画像全域：内部粒1、画像端に接する粒0.5（角も0.5）。校正はスケール設定タブで共通設定。";
 }
 function drawPlan(c){
  if(!source||!plan.visible)return;
@@ -540,7 +542,11 @@ function updateRibbon(persist=true){
 }
 function selectRibbon(id,{focus=false}={}){
  if(!RIBBON_TABS.includes(id))return;
- if(id!=="plan")stopPlanMode();ribbonTab=id;ribbonCollapsed=false;updateRibbon();
+ if(id!=="plan")stopPlanMode();
+ const cancelScale=id!=="scale"&&scalePicking;
+ if(cancelScale)stopScalePick();
+ ribbonTab=id;ribbonCollapsed=false;updateRibbon();
+ if(cancelScale){controls();status("スケールバーの点指定を取消しました（適用済みの校正値は維持）")}else{updatePlan();draw()}
  if(focus)$("tab-"+id).focus();
 }
 function toggleRibbon(){ribbonCollapsed=!ribbonCollapsed;updateRibbon()}
@@ -551,7 +557,7 @@ function initRibbon(){
   b.ondblclick=()=>{ribbonCollapsed=true;updateRibbon()};
   b.onkeydown=e=>{const i=RIBBON_TABS.indexOf(id);const next=e.key==="ArrowRight"?RIBBON_TABS[(i+1)%RIBBON_TABS.length]:e.key==="ArrowLeft"?RIBBON_TABS[(i+RIBBON_TABS.length-1)%RIBBON_TABS.length]:e.key==="Home"?RIBBON_TABS[0]:e.key==="End"?RIBBON_TABS.at(-1):null;if(next){e.preventDefault();e.stopPropagation();selectRibbon(next,{focus:true})}}
  }
- $("toggleRibbon").onclick=toggleRibbon;updateRibbon(false);
+ $("toggleRibbon").onclick=toggleRibbon;for(const id of ["measureOpenScale","planOpenScale"])$(id).onclick=()=>selectRibbon("scale",{focus:true});updateRibbon(false);
 }
 function setOverlayPeekHidden(hidden){if(overlayPeekHidden===hidden)return;overlayPeekHidden=hidden;draw()}
 window.addEventListener("keydown",e=>{
