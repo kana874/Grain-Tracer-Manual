@@ -5,7 +5,8 @@ import {fingerprintSource} from "./fingerprint.js";
 import {QUALITY_DEFAULTS,QUALITY_LIMITS,normalizeQuality,adjustPixels,recommendColors} from "./imaging.js";
 const $=id=>document.getElementById(id), canvas=$("view"), ctx=canvas.getContext("2d");
 let ets=null,vsiChoices=[];
-let tiffFile=null,tiffHeader=null;
+let tiffFile=null,tiffHeader=null,originalImageFile=null;
+let resultExportBusy=false;
 let bmpFile=null,bmpHeader=null,detail=null,detailKey='',detailTimer=0,detailAbort=null;
 let selectedStroke=-1;
 const RIBBON_KEY="GrainTracerManual.ribbon.v1",RIBBON_TABS=["file","draw","edit","view","quality","measure","plan"];let ribbonTab="file",ribbonCollapsed=false;
@@ -166,18 +167,19 @@ function getMeasurement(){if(!source)return [];if(!measureCache||measureCache.st
 function measurementRows(){return getMeasurement().map((l,i)=>({...l,used:measureOverrides[i]??l.count,actual:calibration?l.length*(l.vertical?calibration.y:calibration.x):l.length,unresolved:l.overlap&&measureOverrides[i]===null}))}
 function meanLength(rows){const count=rows.reduce((n,l)=>n+l.used,0);return count>0&&!rows.some(l=>l.unresolved)?rows.reduce((n,l)=>n+l.actual,0)/count:null}
 function formatMean(v){return v===null?"—":v.toFixed(2)+(calibration?" µm":" px")}
+function formatMacro(v){const m=calibration?macroMIntercept(v):null;return m===null?"":" / M "+m.toFixed(2)}
 function updateMeasurement(){
  updatePlan();const enabled=!!source&&!loading;
  for(const id of ["calX","calY","applyCal","presetCal","clearCal","showMeasure","measureCsv","resetCounts","scalePick","scaleLength","scaleUnit","mergeTolerance"])$(id).disabled=!enabled;
- $("autoCal").disabled=!enabled||!validCalibration(autoCalibration);$("scaleApply").disabled=!enabled||!scalePicking||scalePoints.length!==2;$("scaleCancel").disabled=!scalePicking;$("scaleStatus").textContent=scalePicking?(scalePoints.length===2?"選択距離 "+dist(scalePoints[0],scalePoints[1]).toFixed(2)+" px":"スケールバーの"+(scalePoints.length+1)+"点目をクリック"):"スケールバー校正（正方画素を仮定）";
+ $("measureCsv").disabled=!enabled||resultExportBusy;$("autoCal").disabled=!enabled||!validCalibration(autoCalibration);$("scaleApply").disabled=!enabled||!scalePicking||scalePoints.length!==2;$("scaleCancel").disabled=!scalePicking;$("scaleStatus").textContent=scalePicking?(scalePoints.length===2?"選択距離 "+dist(scalePoints[0],scalePoints[1]).toFixed(2)+" px":"スケールバーの"+(scalePoints.length+1)+"点目をクリック"):"スケールバー校正（正方画素を仮定）";
  $("calStatus").textContent=calibration?"校正: "+calibration.label+"（X "+calibration.x+" / Y "+calibration.y+" µm/px）":"未校正（pxのみ）";
  const rows=measurementRows(),unit=calibration?"µm":"px";
  const warning=source?.format==="vsi-ets"&&(source.sizeSource==="tile-grid"||!source.originKnown)?" ｜ VSI寸法・原点要確認":"";
- $("measureSummary").textContent=rows.length?"全方向 "+formatMean(meanLength(rows))+" ｜ 横 "+formatMean(meanLength(rows.slice(0,3)))+" ｜ 縦 "+formatMean(meanLength(rows.slice(3)))+" ｜ 合計 "+rows.reduce((n,l)=>n+l.used,0)+" 交点"+warning:"画像を開いてください";
+ $("measureSummary").textContent=rows.length?"全方向 "+formatMean(meanLength(rows))+formatMacro(meanLength(rows))+" ｜ 横 "+formatMean(meanLength(rows.slice(0,3)))+formatMacro(meanLength(rows.slice(0,3)))+" ｜ 縦 "+formatMean(meanLength(rows.slice(3)))+formatMacro(meanLength(rows.slice(3)))+" ｜ 合計 "+rows.reduce((n,l)=>n+l.used,0)+" 交点"+warning:"画像を開いてください";
  for(let i=0;i<6;i++){
   const l=rows[i],input=$("count"+i);
   input.disabled=!enabled;input.value=measureOverrides[i]??"";
-  $("result"+i).textContent=l?l.name+" ｜ 平均 "+formatMean(meanLength([l])):"—";$("lineInfo"+i).textContent=l?"長さ "+l.actual.toFixed(2)+" "+unit+" / 交点 "+l.used+(l.used!==l.count?" (自動 "+l.count+")":"")+(l.merged?" / 統合 "+l.merged:"")+(l.overlap?" / 重なり":""):"";
+  $("result"+i).textContent=l?l.name+" ｜ 平均 "+formatMean(meanLength([l]))+formatMacro(meanLength([l])):"—";$("lineInfo"+i).textContent=l?"長さ "+l.actual.toFixed(2)+" "+unit+" / 交点 "+l.used+(l.used!==l.count?" (自動 "+l.count+")":"")+(l.merged?" / 統合 "+l.merged:"")+(l.overlap?" / 重なり":""):"";
  }
  $("measureWarning").textContent=rows.length?(rows.some(l=>l.unresolved)?"測定線と粒界の重なりあり。補正交点数を入力してください。":"自動交点は幾何学的集計です。三重点・接触・未トレース粒界を目視確認してください。"+(rows.reduce((n,l)=>n+l.used,0)<50?" 合計50交点未満。":"")):"";
 }
@@ -208,13 +210,30 @@ $("showMeasure").onchange=()=>{measureVisible=$("showMeasure").checked;draw();au
 $("resetCounts").onclick=()=>{resetCorrections();updateMeasurement();autosave();draw()};
 $("mergeTolerance").onchange=()=>{const raw=$("mergeTolerance").value.trim(),n=Number(raw);if(!raw||!Number.isFinite(n)||n<0||n>100){$("mergeTolerance").value=mergeTolerance;status("追加統合距離は0〜100 pxで指定してください");return}mergeTolerance=n;resetCorrections();updateMeasurement();autosave();draw()};
 for(let i=0;i<6;i++)$("count"+i).onchange=()=>{const s=$("count"+i).value.trim(),n=Number(s);if(s!==""&&(!Number.isFinite(n)||n<0)){status("補正交点数は0以上の数を入力してください");updateMeasurement();return}measureOverrides[i]=s===""?null:n;updateMeasurement();autosave()};
-$("measureCsv").onclick=()=>{if(!source||loading)return;const rows=measurementRows(),unit=calibration?"um":"px",csv=[["line","length_px","length_"+unit,"auto_count","corrected_count","overlap","cal_x_um_per_px","cal_y_um_per_px","calibration_source","mean_intercept_"+unit,"extra_merge_gap_px","merged_hits","dedup_method"],...rows.map(l=>[l.name,l.length,l.actual,l.count,l.used,l.overlap,calibration?.x??"",calibration?.y??"",calibration?.label??"uncalibrated",meanLength([l])??"",mergeTolerance,l.merged,"stroke_width_union"]),...[[ "horizontal",rows.slice(0,3)],["vertical",rows.slice(3)],["total",rows]].map(([name,r])=>[name,"",r.reduce((n,l)=>n+l.actual,0),"",r.reduce((n,l)=>n+l.used,0),"",calibration?.x??"",calibration?.y??"",calibration?.label??"uncalibrated",meanLength(r)??"",mergeTolerance,r.reduce((n,l)=>n+l.merged,0),"stroke_width_union"])].map(r=>r.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(",")).join("\r\n");download(new Blob(["\ufeff"+csv],{type:"text/csv;charset=utf-8"}),".intercepts.csv")};
+$("measureCsv").onclick=()=>void exportResults("intercept");
 
-
+function macroMIntercept(um){return Number.isFinite(um)&&um>0?2*Math.log2(32000/um):null}
+function macroMArea(density){return Number.isFinite(density)&&density>0?1+Math.log2(density*25.4**2):null}
+function csvText(rows){return "\ufeff"+rows.map(r=>r.map(v=>'"'+String(v??"").replace(/"/g,'""')+'"').join(",")).join("\r\n")+"\r\n"}
+function resultStem(src){return (src.vsiName||src.name).replace(/\.[^.]+$/,"")+"_測定結果"}
+function interceptCsvRows(rows,cal,extraGap,jpg){
+ const unit=cal?"µm":"px";
+ const headers=["測定線","測定線実長 ["+unit+"]","採用交点数 [個]","平均切片長 ["+unit+"]","ASTM粒度番号参考値 [M]","測定線長さ [px]","自動交点数 [個]","測定線との重なり","X方向校正値 [µm/px]","Y方向校正値 [µm/px]","校正値の取得元","追加統合距離 [px]","統合交点数 [個]","重複判定方式","測定方式","出力画像幅 [px]","出力画像高さ [px]"];
+ function row(name,r){
+  const count=r.reduce((n,l)=>n+l.used,0),length=r.reduce((n,l)=>n+l.actual,0),mean=meanLength(r);
+  return [name,length,count,mean,cal?macroMIntercept(mean):null,r.reduce((n,l)=>n+l.length,0),r.reduce((n,l)=>n+l.count,0),r.some(l=>l.overlap)?"あり":"なし",cal?.x,cal?.y,cal?.label??"未校正",extraGap,r.reduce((n,l)=>n+l.merged,0),"線幅による描画領域の統合","切片法",jpg.width,jpg.height];
+ }
+ return [headers,...rows.map(l=>row((l.vertical?"縦":"横")+"測定線"+l.name.slice(1),[l])),row("横方向平均",rows.slice(0,3)),row("縦方向平均",rows.slice(3)),row("全体平均",rows)];
+}
+function planCsvRows(src,marks,cal,meta,jpg){
+ const m=planMetrics(src.width,src.height,marks,cal),unit=cal?"µm":"px";
+ return [["測定範囲","測定面積 ["+unit+"²]","換算粒数 [個]","円相当径 ["+unit+"]","ASTM粒度番号参考値 [M]","平均粒面積 ["+unit+"²]","粒数密度 [個/mm²]","内部粒数 [個]","端部粒数 [個]","X方向校正値 [µm/px]","Y方向校正値 [µm/px]","校正値の取得元","原画像幅 [px]","原画像高さ [px]","計数方法","目視確認状態","解析解像度 [px]","測定方式","出力画像幅 [px]","出力画像高さ [px]"],
+ ["画像全体",m.area,m.effective,m.ecd,m.M,m.avg,m.density,m.inside,m.edge,cal?.x,cal?.y,cal?.label??"未校正",src.width,src.height,({auto:"自動検出",manual:"手動計数",edited:"自動検出＋手動補正"})[meta.origin]??"不明",meta.verified?"確認済み":"未確認",meta.raster??"","求積法（内部1・端部0.5）",jpg.width,jpg.height]];
+}
 function planMetrics(width,height,marks,cal){
  const inside=marks.filter(m=>m.kind==="inside").length,edge=marks.filter(m=>m.kind==="edge").length,effective=inside+edge/2,area=width*height*(cal?cal.x*cal.y:1);
  const avg=effective>0?area/effective:null,density=avg!==null&&cal?1e6/avg:null;
- return {inside,edge,effective,area,avg,root:avg===null?null:Math.sqrt(avg),ecd:avg===null?null:Math.sqrt(4*avg/Math.PI),density,G:density>0?1+Math.log2(density/15.5):null};
+ return {inside,edge,effective,area,avg,ecd:avg===null?null:Math.sqrt(4*avg/Math.PI),density,M:macroMArea(density)};
 }
 function planComponents(strokes,w,h,onProgress=()=>{}){
  const eps=1e-9;
@@ -298,16 +317,15 @@ function updatePlan(){
  invalidatePlan();
  const enabled=!!source&&!loading&&!planBusy;
  for(const id of ["planShow","planAuto","planInside","planEdge","planRemove","planStop","planClear","planVerify","planCsv"])$(id).disabled=!enabled;
- $("planAuto").disabled=!enabled||!strokes.length;$("planRemove").disabled=!enabled||!plan.marks.length;$("planClear").disabled=!enabled||!plan.marks.length;$("planVerify").disabled=!enabled||!plan.marks.length||plan.stale;$("planCsv").disabled=!enabled||!plan.marks.length||plan.stale;$("planStop").disabled=!planMode;
+ $("planAuto").disabled=!enabled||!strokes.length;$("planRemove").disabled=!enabled||!plan.marks.length;$("planClear").disabled=!enabled||!plan.marks.length;$("planVerify").disabled=!enabled||!plan.marks.length||plan.stale;$("planCsv").disabled=!enabled||!plan.marks.length||plan.stale||resultExportBusy;$("planStop").disabled=!planMode;
  $("planShow").checked=plan.visible;
  for(const [id,mode] of [["planInside","inside"],["planEdge","edge"],["planRemove","remove"]])$(id).classList.toggle("active",planMode===mode);
  const m=source?planMetrics(source.width,source.height,plan.marks,calibration):null,unit=calibration?"µm":"px",fmt=v=>v===null?"—":v.toLocaleString("ja-JP",{maximumFractionDigits:3});
  $("planCounts").textContent=m?"内部 "+m.inside+" ｜ 境界 "+m.edge+" ｜ 換算粒数 "+fmt(m.effective):"画像を開いてください";
  $("planArea").textContent=m?"測定面積 "+fmt(m.area)+" "+unit+"²":"—";
  $("planMeanArea").textContent=m&&!plan.stale?"平均粒面積 "+fmt(m.avg)+" "+unit+"²":"平均粒面積 —";
- $("planRoot").textContent=m&&!plan.stale?"平均粒径 √A "+fmt(m.root)+" "+unit:"平均粒径 √A —";
  $("planEcd").textContent=m&&!plan.stale?"円相当径 "+fmt(m.ecd)+" "+unit:"円相当径 —";
- $("planDensity").textContent=m&&calibration&&!plan.stale?"粒数密度 "+fmt(m.density)+" 個/mm² ｜ 参考 G "+fmt(m.G):"粒数密度・G —";
+ $("planDensity").textContent=m&&calibration&&!plan.stale?"粒数密度 "+fmt(m.density)+" 個/mm² ｜ 参考 M "+fmt(m.M):"粒数密度・M —";
  const action={inside:"粒界線だけで閉じた粒の中をクリック",edge:"画像の四辺に接する粒の中をクリック",remove:"削除するマーカーをクリック"}[planMode];
  const flags=[planBusy?"自動検出中":action,plan.stale?"粒界変更あり：再検出してください":plan.marks.length?(plan.verified?"目視確認済み":"暫定結果：粒界とマーカーを目視確認"):null,plan.raster?"原画像走査 "+plan.raster:null,m&&m.effective>0&&m.effective<50?"少数粒：追加視野を検討":null];
  $("planStatus").textContent=flags.filter(Boolean).join(" ｜ ")||"画像全域：内部粒1、画像端に接する粒0.5（角も0.5）。校正は粒径測定タブで共通設定。";
@@ -355,12 +373,7 @@ $("planStop").onclick=()=>{stopPlanMode();controls()};
 $("planClear").onclick=()=>{if(!plan.marks.length||window.confirm("求積法のマーカーだけをリセットしますか？")){clearPlanMarks();planChanged()}};
 $("planAuto").onclick=()=>void autoPlan();
 $("planVerify").onclick=()=>{if(plan.marks.length&&!plan.stale){plan.verified=true;stopPlanMode();planChanged()}};
-$("planCsv").onclick=()=>{
- if(!source||loading||plan.stale||!plan.marks.length)return;
- const m=planMetrics(source.width,source.height,plan.marks,calibration),unit=calibration?"um":"px";
- const rows=[["method","inside","edge","equivalent_count","area_"+unit+"2","mean_area_"+unit+"2","sqrt_mean_area_"+unit,"equivalent_circle_diameter_"+unit,"grains_per_mm2","reference_G","cal_x_um_per_px","cal_y_um_per_px","image_width_px","image_height_px","scope","count_source","reviewed","scan_resolution"],["full_image_half_edge",m.inside,m.edge,m.effective,m.area,m.avg??"",m.root??"",m.ecd??"",m.density??"",m.G??"",calibration?.x??"",calibration?.y??"",source.width,source.height,plan.scope,plan.origin,plan.verified,plan.raster??""]];
- const csv=rows.map(r=>r.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(",")).join("\r\n");download(new Blob(["\ufeff"+csv],{type:"text/csv;charset=utf-8"}),".planimetric.csv");
-};
+$("planCsv").onclick=()=>void exportResults("plan");
 
 const style=()=>({color:$("color").value,width:clamp(Number($("width").value)||1,1,100),opacity:clamp(Number($("strokeAlpha").value)/100,0,1)});
 const point=e=>{const r=canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top}};
@@ -559,7 +572,7 @@ window.addEventListener("blur",()=>setOverlayPeekHidden(false));
 document.addEventListener("visibilitychange",()=>{if(document.hidden){setOverlayPeekHidden(false);clearTimeout(qualityTimer);setQuality(readQuality());storePreferences();if(source&&!loading)void flush()}});
 
 function validate(p){if(p?.format!=="graintracer-manual"||p.formatVersion!==1||!Array.isArray(p.strokes))throw Error("未対応のJSON形式です");if(!source||p.source?.fingerprint!==source.fingerprint||p.source.width!==source.width||p.source.height!==source.height)throw Error("先に同じ元画像を開いてください");return p.strokes.map(s=>{if(!/^#[0-9a-f]{6}$/i.test(s.color)||!Number.isFinite(s.width)||s.width<1||s.width>100||!Array.isArray(s.points)||s.points.length<2||s.points.some(q=>!Number.isFinite(q.x)||!Number.isFinite(q.y)||q.x<0||q.y<0||q.x>source.width||q.y>source.height))throw Error("不正な描画データ");return {color:s.color,width:s.width,opacity:strokeOpacity(s),points:s.points.map(q=>({x:q.x,y:q.y}))}})}
-$("image").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f||loading)return;loading=true;controls();const token=++generation;try{await flush();cancel();status("画像読み込み中…");let h,pc=document.createElement("canvas"),isTiff=/\.tiff?$/i.test(f.name)||f.type==="image/tiff";if(isTiff){h=await parseTiff(f);const p=await decodeTiffRegion(f,h,{x:0,y:0,width:h.width,height:h.height},2400,2400,undefined,n=>status("TIFF読み込み "+Math.round(n*100)+"%"));pc.width=p.imageData.width;pc.height=p.imageData.height;pc.getContext("2d").putImageData(p.imageData,0,0)}else if(/\.bmp$/i.test(f.name)||f.type==="image/bmp"){h=await parseBmpHeader(f);const p=await decodeBmpPreview(f,h,{maxWidth:2400,maxHeight:2400,onProgress:n=>status("BMP読み込み "+Math.round(n*100)+"%")});pc.width=p.width;pc.height=p.height;pc.getContext("2d").putImageData(p.imageData,0,0)}else{const im=await createImageBitmap(f);try{h={width:im.width,height:im.height,bitDepth:0};const p=computePreviewSize(h.width,h.height,2400,2400);pc.width=p.width;pc.height=p.height;pc.getContext("2d").drawImage(im,0,0,p.width,p.height)}finally{im.close()}}const fingerprint=await fingerprintSource(f,h);if(token!==generation)return;clearDetail();closeEts(ets);ets=null;tiffFile=isTiff?f:null;tiffHeader=isTiff?h:null;autoCalibration=h.autoCalibration??null;bmpFile=h.rowStride?f:null;bmpHeader=h.rowStride?h:null;source={name:f.name,size:f.size,width:h.width,height:h.height,bitDepth:h.bitDepth,fingerprint};preview=pc;strokes=[];undo=[];redo=[];resetMeasurement();selectedStroke=-1;resetSaveState();$("empty").hidden=true;fit();let restored=false;try{const p=await loadAutosave(fingerprint);if(p){strokes=validate(p);applyWorkspace(p,{automatic:true});restored=true;saveStatus("自動保存から復元"+(p.savedAt?" "+new Date(p.savedAt).toLocaleString("ja-JP"):""))}}catch(e){status("自動保存読込失敗: "+e.message)}updateSuggestions();status((restored?"自動保存から復元: ":"読込完了: ")+f.name+"（表示解像度 "+pc.width+"×"+pc.height+"） ｜ "+(calibration?"校正: "+calibration.label:"校正未取得"))}catch(err){status("読込失敗: "+err.message)}finally{loading=false;controls()}};
+$("image").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f||loading)return;loading=true;controls();const token=++generation;try{await flush();cancel();status("画像読み込み中…");let h,pc=document.createElement("canvas"),isTiff=/\.tiff?$/i.test(f.name)||f.type==="image/tiff";if(isTiff){h=await parseTiff(f);const p=await decodeTiffRegion(f,h,{x:0,y:0,width:h.width,height:h.height},2400,2400,undefined,n=>status("TIFF読み込み "+Math.round(n*100)+"%"));pc.width=p.imageData.width;pc.height=p.imageData.height;pc.getContext("2d").putImageData(p.imageData,0,0)}else if(/\.bmp$/i.test(f.name)||f.type==="image/bmp"){h=await parseBmpHeader(f);const p=await decodeBmpPreview(f,h,{maxWidth:2400,maxHeight:2400,onProgress:n=>status("BMP読み込み "+Math.round(n*100)+"%")});pc.width=p.width;pc.height=p.height;pc.getContext("2d").putImageData(p.imageData,0,0)}else{const im=await createImageBitmap(f);try{h={width:im.width,height:im.height,bitDepth:0};const p=computePreviewSize(h.width,h.height,2400,2400);pc.width=p.width;pc.height=p.height;pc.getContext("2d").drawImage(im,0,0,p.width,p.height)}finally{im.close()}}const fingerprint=await fingerprintSource(f,h);if(token!==generation)return;clearDetail();closeEts(ets);ets=null;originalImageFile=f;tiffFile=isTiff?f:null;tiffHeader=isTiff?h:null;autoCalibration=h.autoCalibration??null;bmpFile=h.rowStride?f:null;bmpHeader=h.rowStride?h:null;source={name:f.name,size:f.size,width:h.width,height:h.height,bitDepth:h.bitDepth,fingerprint};preview=pc;strokes=[];undo=[];redo=[];resetMeasurement();selectedStroke=-1;resetSaveState();$("empty").hidden=true;fit();let restored=false;try{const p=await loadAutosave(fingerprint);if(p){strokes=validate(p);applyWorkspace(p,{automatic:true});restored=true;saveStatus("自動保存から復元"+(p.savedAt?" "+new Date(p.savedAt).toLocaleString("ja-JP"):""))}}catch(e){status("自動保存読込失敗: "+e.message)}updateSuggestions();status((restored?"自動保存から復元: ":"読込完了: ")+f.name+"（表示解像度 "+pc.width+"×"+pc.height+"） ｜ "+(calibration?"校正: "+calibration.label:"校正未取得"))}catch(err){status("読込失敗: "+err.message)}finally{loading=false;controls()}};
 async function openVsi(choice){
  if(!choice||loading)return;loading=true;controls();let candidate=null;try{
   await flush();cancel();status("VSI/ETSヘッダーを解析中…");
@@ -569,8 +582,8 @@ async function openVsi(choice){
   if(!p)throw Error("ETSプレビューを作成できません");
   const ef=await fingerprintSource(choice.file,candidate),vf=choice.vsi?await fingerprintSource(choice.vsi,candidate):"standalone";
   const fingerprint="ets:"+ef+":"+vf;
-  clearDetail();closeEts(ets);ets=candidate;candidate=null;bmpFile=null;bmpHeader=null;tiffFile=null;tiffHeader=null;autoCalibration=ets.sizeSource!=="tile-grid"&&(!meta.width||meta.width===ets.width)&&(!meta.height||meta.height===ets.height)&&validCalibration(meta.calibration)?meta.calibration:null;
-  source={name:choice.vsi?choice.vsi.name.replace(/\.vsi$/i,"")+"_stack"+choice.stack+"_"+choice.file.name:choice.file.name,size:choice.file.size,width:ets.width,height:ets.height,bitDepth:ets.bitDepth,fingerprint,format:"vsi-ets",sizeSource:ets.sizeSource,originKnown:ets.originKnown,stack:choice.stack};
+  clearDetail();closeEts(ets);ets=candidate;candidate=null;originalImageFile=null;bmpFile=null;bmpHeader=null;tiffFile=null;tiffHeader=null;autoCalibration=ets.sizeSource!=="tile-grid"&&(!meta.width||meta.width===ets.width)&&(!meta.height||meta.height===ets.height)&&validCalibration(meta.calibration)?meta.calibration:null;
+  source={vsiName:choice.vsi?.name??null,name:choice.vsi?choice.vsi.name.replace(/\.vsi$/i,"")+"_stack"+choice.stack+"_"+choice.file.name:choice.file.name,size:choice.file.size,width:ets.width,height:ets.height,bitDepth:ets.bitDepth,fingerprint,format:"vsi-ets",sizeSource:ets.sizeSource,originKnown:ets.originKnown,stack:choice.stack};
   preview=p.canvas;strokes=[];undo=[];redo=[];resetMeasurement();selectedStroke=-1;resetSaveState();$("empty").hidden=true;fit();
   let restored=false;try{const saved=await loadAutosave(fingerprint);if(saved){strokes=validate(saved);applyWorkspace(saved,{automatic:true});restored=true;saveStatus("自動保存から復元"+(saved.savedAt?" "+new Date(saved.savedAt).toLocaleString("ja-JP"):""))}}catch(e){status("自動保存読込失敗: "+e.message)}
   updateSuggestions();status((restored?"自動保存から復元: ":"ETS読込完了: ")+choice.label+" ｜ "+["非圧縮","","JPEG","JPEG 2000"][ets.compression]+" ｜ "+(ets.sizeSource==="tile-grid"?"寸法はタイル範囲（推定）":"画像寸法取得済み")+(ets.originKnown?"":"・原点未検証")+" ｜ "+(calibration?"校正: "+calibration.label:"校正未取得"));
@@ -629,6 +642,70 @@ $("vsiChoice").onchange=e=>{controls();if(e.target.value!=="")openVsi(vsiChoices
 $("openVsi").onclick=()=>{const value=$("vsiChoice").value;if(value!=="")openVsi(vsiChoices[Number(value)])};
 $("project").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f||loading)return;try{const p=JSON.parse(await f.text()),restored=validate(p);cancel();change(restored);applyWorkspace(p);storePreferences();updateSuggestions();autosave();status("JSON復元完了")}catch(err){status(err.message)}};
 function download(blob,suffix,name=source.name){const a=document.createElement("a"),url=URL.createObjectURL(blob);a.href=url;a.download=name.replace(/\.[^.]+$/,"")+suffix;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),3000)}
+
+const RESULT_MAX_SIDE=4096;
+function drawResultAnnotations(g,src,trace,mode,rows,marks,canvasWidth,canvasHeight){
+ const sx=canvasWidth/src.width,sy=canvasHeight/src.height;
+ g.save();g.scale(sx,sy);g.globalAlpha=1;
+ // All committed boundaries are exported, irrespective of visibility or zoom.
+ for(const s of trace)path(g,{...s,width:Math.max(s.width,1/Math.min(sx,sy)),opacity:Math.max(strokeOpacity(s),.65)});
+ const z=Math.min(sx,sy);
+ if(mode==="intercept"){
+  for(const l of rows){
+   g.strokeStyle=l.vertical?"#42c5ff":"#ffdc48";g.lineWidth=2/z;g.setLineDash([9/z,5/z]);g.beginPath();
+   if(l.vertical){g.moveTo(l.position,0);g.lineTo(l.position,l.length)}else{g.moveTo(0,l.position);g.lineTo(l.length,l.position)}g.stroke();g.setLineDash([]);
+   g.fillStyle="#ff4040";g.strokeStyle="#fff";g.lineWidth=1/z;
+   for(const q of l.hits){g.beginPath();g.arc(l.vertical?l.position:q,l.vertical?q:l.position,4/z,0,Math.PI*2);g.fill();g.stroke()}
+   const label=l.name+"  自動:"+l.count+" 採用:"+l.used;
+   g.font=16/z+"px sans-serif";g.textBaseline="top";const x=l.vertical?l.position+8/z:8/z,y=l.vertical?8/z:l.position+8/z;
+   const tw=g.measureText(label).width;g.fillStyle="#151a21";g.fillRect(x-3/z,y-2/z,tw+6/z,20/z);g.fillStyle=l.vertical?"#42c5ff":"#ffdc48";g.fillText(label,x,y);
+  }
+ }else{
+  for(const m of marks){g.fillStyle=m.kind==="inside"?"#16b865":"#ffae30";g.strokeStyle="#fff";g.lineWidth=1/z;g.beginPath();g.arc(m.x,m.y,5/z,0,Math.PI*2);g.fill();g.stroke()}
+ }
+ g.restore();
+ if(mode==="plan"){g.font="16px sans-serif";g.textBaseline="top";const label="緑：内部粒（1）　橙：端部粒（0.5）";g.fillStyle="#151a21";g.fillRect(5,5,g.measureText(label).width+12,24);g.fillStyle="#fff";g.fillText(label,11,8)}
+ if(mode==="intercept"&&rows.some(l=>l.used!==l.count)){
+  g.font="15px sans-serif";g.textBaseline="bottom";const label="交点マーカーは自動検出位置。手動補正は数値のみ。";
+  g.fillStyle="#151a21";g.fillRect(5,canvasHeight-26,g.measureText(label).width+12,24);g.fillStyle="#fff";g.fillText(label,11,canvasHeight-6);
+ }
+}
+async function resultImage(src,trace,mode,rows,marks){
+ const r={x:0,y:0,width:src.width,height:src.height};
+ const sz=computePreviewSize(src.width,src.height,RESULT_MAX_SIDE,RESULT_MAX_SIDE);
+ let raw;
+ if(ets){const decoded=await decodeEtsRegion(ets,r,RESULT_MAX_SIDE,RESULT_MAX_SIDE,undefined,n=>status("測定画像作成 "+Math.round(n*100)+"%"));raw=decoded?.canvas}
+ else if(bmpFile&&bmpHeader||tiffFile&&tiffHeader){
+  const decoded=tiffFile?await decodeTiffRegion(tiffFile,tiffHeader,r,RESULT_MAX_SIDE,RESULT_MAX_SIDE,undefined,n=>status("測定画像作成 "+Math.round(n*100)+"%")):await decodeBmpRegion(bmpFile,bmpHeader,r,RESULT_MAX_SIDE,RESULT_MAX_SIDE);
+  if(decoded){raw=document.createElement("canvas");raw.width=decoded.imageData.width;raw.height=decoded.imageData.height;raw.getContext("2d").putImageData(decoded.imageData,0,0)}
+ }else if(originalImageFile){
+  const im=await createImageBitmap(originalImageFile,{resizeWidth:sz.width,resizeHeight:sz.height,resizeQuality:"high"});
+  try{raw=document.createElement("canvas");raw.width=im.width;raw.height=im.height;raw.getContext("2d").drawImage(im,0,0)}finally{im.close()}
+ }
+ if(!raw)throw Error("測定画像を読み出せません");
+ if(source!==src)throw Error("元画像が変更されました");
+ const c=document.createElement("canvas");c.width=raw.width;c.height=raw.height;const g=c.getContext("2d");
+ g.fillStyle="#fff";g.fillRect(0,0,c.width,c.height);g.drawImage(adjustedImage(raw),0,0);
+ drawResultAnnotations(g,src,trace,mode,rows,marks,c.width,c.height);
+ const blob=await new Promise((resolve,reject)=>c.toBlob(b=>b?resolve(b):reject(Error("JPEGエンコード失敗")),"image/jpeg",.95));
+ return {blob,width:c.width,height:c.height};
+}
+async function exportResults(mode){
+ if(!source||loading||resultExportBusy||mode==="plan"&&(plan.stale||!plan.marks.length))return;
+ if(!calibration&&!window.confirm("未校正です。px単位でCSVとJPGを出力しますか？ ASTM粒度番号参考値は算出されません。"))return;
+ const src=source,trace=strokes,cal=calibration?{...calibration}:null,extra=mergeTolerance,rows=measurementRows(),marks=plan.marks.slice(),meta={...plan};
+ resultExportBusy=true;loading=true;controls();status("測定結果のCSV・JPGを作成中…");
+ try{
+  const jpg=await resultImage(src,trace,mode,rows,marks);
+  const data=mode==="intercept"?interceptCsvRows(rows,cal,extra,jpg):planCsvRows(src,marks,cal,meta,jpg);
+  const filename=resultStem(src);
+  download(new Blob([csvText(data)],{type:"text/csv;charset=utf-8"}),".csv",filename+".csv");
+  download(jpg.blob,".jpg",filename+".jpg");
+  status("CSV・JPGのダウンロードを開始しました。ブラウザの複数ファイル許可をご確認ください");
+ }catch(e){status("測定結果出力失敗: "+e.message)}
+ finally{resultExportBusy=false;loading=false;controls()}
+}
+
 function saveProjectFile(){if(!source||loading)return;clearTimeout(qualityTimer);setQuality(readQuality());storePreferences();download(new Blob([JSON.stringify(snapshot())],{type:"application/json"}),".manual.json");void flush();status("作業JSONのダウンロードを開始しました")}
 $("save").onclick=saveProjectFile;
 $("svg").onclick=()=>{const body=strokes.map(s=>'<polyline fill="none" stroke="'+s.color+'" stroke-width="'+s.width+'" stroke-opacity="'+strokeOpacity(s)+'" stroke-linecap="round" stroke-linejoin="round" points="'+s.points.map(p=>p.x+","+p.y).join(" ")+'"/>').join("\n");download(new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="'+source.width+'" height="'+source.height+'" viewBox="0 0 '+source.width+" "+source.height+'">'+body+"</svg>"],{type:"image/svg+xml"}),".boundaries.svg")};
