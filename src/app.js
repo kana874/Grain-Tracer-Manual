@@ -644,31 +644,45 @@ $("project").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!
 function download(blob,suffix,name=source.name){const a=document.createElement("a"),url=URL.createObjectURL(blob);a.href=url;a.download=name.replace(/\.[^.]+$/,"")+suffix;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),3000)}
 
 const RESULT_MAX_SIDE=4096;
+function resultAnnotationStyle(width,height){
+ const scale=Math.max(1,Math.max(width,height)/1000);
+ return {boundary:1.4*scale,line:2*scale,halo:3.6*scale,dash:[8*scale,4*scale],hitRadius:4*scale,markerRadius:5*scale,outline:1.3*scale,markerHalo:2.8*scale,font:13*scale,pad:4*scale,offset:8*scale};
+}
 function drawResultAnnotations(g,src,trace,mode,rows,marks,canvasWidth,canvasHeight){
- const sx=canvasWidth/src.width,sy=canvasHeight/src.height;
+ const sx=canvasWidth/src.width,sy=canvasHeight/src.height,z=Math.min(sx,sy);
+ const a=resultAnnotationStyle(canvasWidth,canvasHeight);
  g.save();g.scale(sx,sy);g.globalAlpha=1;
- // All committed boundaries are exported, irrespective of visibility or zoom.
- for(const s of trace)path(g,{...s,width:Math.max(s.width,1/Math.min(sx,sy)),opacity:Math.max(strokeOpacity(s),.65)});
- const z=Math.min(sx,sy);
+ // Keep original coordinates and count data; adjust only the exported annotation styling.
+ for(const s of trace)path(g,{...s,width:Math.max(s.width,a.boundary/z),opacity:Math.max(strokeOpacity(s),.85)});
+ function marker(x,y,r,fill){
+  g.beginPath();g.arc(x,y,r/z,0,Math.PI*2);
+  g.strokeStyle="#151a21";g.lineWidth=a.markerHalo/z;g.stroke();
+  g.fillStyle=fill;g.fill();g.strokeStyle="#ffffff";g.lineWidth=a.outline/z;g.stroke();
+ }
+ function label(text,x,y,color){
+  g.font="600 "+a.font/z+"px sans-serif";g.textBaseline="top";
+  const pad=a.pad/z,tw=g.measureText(text).width,th=a.font/z*1.35;
+  x=Math.max(pad,Math.min(src.width-tw-pad*2,x));y=Math.max(pad,Math.min(src.height-th-pad*2,y));
+  g.fillStyle="rgba(18,22,29,.88)";g.fillRect(x-pad,y-pad,tw+pad*2,th+pad*2);g.fillStyle=color;g.fillText(text,x,y);
+ }
  if(mode==="intercept"){
   for(const l of rows){
-   g.strokeStyle=l.vertical?"#42c5ff":"#ffdc48";g.lineWidth=2/z;g.setLineDash([9/z,5/z]);g.beginPath();
-   if(l.vertical){g.moveTo(l.position,0);g.lineTo(l.position,l.length)}else{g.moveTo(0,l.position);g.lineTo(l.length,l.position)}g.stroke();g.setLineDash([]);
-   g.fillStyle="#ff4040";g.strokeStyle="#fff";g.lineWidth=1/z;
-   for(const q of l.hits){g.beginPath();g.arc(l.vertical?l.position:q,l.vertical?q:l.position,4/z,0,Math.PI*2);g.fill();g.stroke()}
-   const label=l.name+"  自動:"+l.count+" 採用:"+l.used;
-   g.font=16/z+"px sans-serif";g.textBaseline="top";const x=l.vertical?l.position+8/z:8/z,y=l.vertical?8/z:l.position+8/z;
-   const tw=g.measureText(label).width;g.fillStyle="#151a21";g.fillRect(x-3/z,y-2/z,tw+6/z,20/z);g.fillStyle=l.vertical?"#42c5ff":"#ffdc48";g.fillText(label,x,y);
+   const color=l.vertical?"#42c5ff":"#ffdc48";
+   g.setLineDash(a.dash.map(v=>v/z));g.beginPath();
+   if(l.vertical){g.moveTo(l.position,0);g.lineTo(l.position,l.length)}else{g.moveTo(0,l.position);g.lineTo(l.length,l.position)}
+   g.strokeStyle="rgba(15,20,27,.8)";g.lineWidth=a.halo/z;g.stroke();
+   g.strokeStyle=color;g.lineWidth=a.line/z;g.stroke();
+   g.setLineDash([]);
   }
+  // Markers are drawn over all six lines so crossing measurement lines cannot obscure them.
+  for(const l of rows)for(const q of l.hits)marker(l.vertical?l.position:q,l.vertical?q:l.position,a.hitRadius,"#ff4040");
+  for(const l of rows)label(l.name+"  自動:"+l.count+" 採用:"+l.used,l.vertical?l.position+a.offset/z:a.offset/z,l.vertical?a.offset/z:l.position+a.offset/z,l.vertical?"#42c5ff":"#ffdc48");
  }else{
-  for(const m of marks){g.fillStyle=m.kind==="inside"?"#16b865":"#ffae30";g.strokeStyle="#fff";g.lineWidth=1/z;g.beginPath();g.arc(m.x,m.y,5/z,0,Math.PI*2);g.fill();g.stroke()}
+  for(const m of marks)marker(m.x,m.y,a.markerRadius,m.kind==="inside"?"#16b865":"#ffae30");
+  label("緑：内部粒（1）　橙：端部粒（0.5）",a.offset/z,a.offset/z,"#ffffff");
  }
+ if(mode==="intercept"&&rows.some(l=>l.used!==l.count))label("交点マーカーは自動検出位置。手動補正は数値のみ。",a.offset/z,src.height-(a.font*1.35+a.pad*2+a.offset)/z,"#ffffff");
  g.restore();
- if(mode==="plan"){g.font="16px sans-serif";g.textBaseline="top";const label="緑：内部粒（1）　橙：端部粒（0.5）";g.fillStyle="#151a21";g.fillRect(5,5,g.measureText(label).width+12,24);g.fillStyle="#fff";g.fillText(label,11,8)}
- if(mode==="intercept"&&rows.some(l=>l.used!==l.count)){
-  g.font="15px sans-serif";g.textBaseline="bottom";const label="交点マーカーは自動検出位置。手動補正は数値のみ。";
-  g.fillStyle="#151a21";g.fillRect(5,canvasHeight-26,g.measureText(label).width+12,24);g.fillStyle="#fff";g.fillText(label,11,canvasHeight-6);
- }
 }
 async function resultImage(src,trace,mode,rows,marks){
  const r={x:0,y:0,width:src.width,height:src.height};

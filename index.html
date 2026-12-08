@@ -53,7 +53,7 @@ main{flex:1 1 0;min-height:0}
 #panel-plan input[type=number]{width:62px;padding:4px;font-size:12px}
 @media(max-width:850px){#panel-plan{grid-template-columns:275px 310px 235px}}
 </style></head><body>
-<header id="titlebar"><h1>GrainTracer Manual <small class="hint">v0.2.14-alpha</small></h1><div class="quick-tools" aria-label="クイック操作"><button id="save" title="Ctrl+S">保存</button><button id="undo" title="Ctrl+Z：折れ線は頂点単位">戻す</button><button id="redo" title="Ctrl+Y / Ctrl+Shift+Z">やり直す</button></div><span id="activeToolLabel" class="active-tool-label">ツール：ペン</span></header>
+<header id="titlebar"><h1>GrainTracer Manual <small class="hint">v0.2.15-alpha</small></h1><div class="quick-tools" aria-label="クイック操作"><button id="save" title="Ctrl+S">保存</button><button id="undo" title="Ctrl+Z：折れ線は頂点単位">戻す</button><button id="redo" title="Ctrl+Y / Ctrl+Shift+Z">やり直す</button></div><span id="activeToolLabel" class="active-tool-label">ツール：ペン</span></header>
 <div id="ribbon" aria-label="操作リボン">
 <div id="ribbon-nav"><div id="ribbonTabs" role="tablist" aria-label="メニュー"><button id="tab-file" data-ribbon-tab="file" role="tab" aria-controls="panel-file" aria-selected="true" tabindex="0">ファイル</button><button id="tab-draw" data-ribbon-tab="draw" role="tab" aria-controls="panel-draw" aria-selected="false" tabindex="-1">描画</button><button id="tab-edit" data-ribbon-tab="edit" role="tab" aria-controls="panel-edit" aria-selected="false" tabindex="-1">線の編集</button><button id="tab-view" data-ribbon-tab="view" role="tab" aria-controls="panel-view" aria-selected="false" tabindex="-1">表示</button><button id="tab-quality" data-ribbon-tab="quality" role="tab" aria-controls="panel-quality" aria-selected="false" tabindex="-1">画質調整</button><button id="tab-measure" data-ribbon-tab="measure" role="tab" aria-controls="panel-measure" aria-selected="false" tabindex="-1">粒径測定</button><button id="tab-plan" data-ribbon-tab="plan" role="tab" aria-controls="panel-plan" aria-selected="false" tabindex="-1">求積法</button></div><button id="toggleRibbon" type="button" aria-controls="ribbonPanels" aria-expanded="true" title="Ctrl+F1：リボンの表示／折りたたみ">リボンを折りたたむ ▴</button></div>
 <div id="ribbonPanels">
@@ -1149,31 +1149,45 @@ $("project").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!
 function download(blob,suffix,name=source.name){const a=document.createElement("a"),url=URL.createObjectURL(blob);a.href=url;a.download=name.replace(/\.[^.]+$/,"")+suffix;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),3000)}
 
 const RESULT_MAX_SIDE=4096;
+function resultAnnotationStyle(width,height){
+ const scale=Math.max(1,Math.max(width,height)/1000);
+ return {boundary:1.4*scale,line:2*scale,halo:3.6*scale,dash:[8*scale,4*scale],hitRadius:4*scale,markerRadius:5*scale,outline:1.3*scale,markerHalo:2.8*scale,font:13*scale,pad:4*scale,offset:8*scale};
+}
 function drawResultAnnotations(g,src,trace,mode,rows,marks,canvasWidth,canvasHeight){
- const sx=canvasWidth/src.width,sy=canvasHeight/src.height;
+ const sx=canvasWidth/src.width,sy=canvasHeight/src.height,z=Math.min(sx,sy);
+ const a=resultAnnotationStyle(canvasWidth,canvasHeight);
  g.save();g.scale(sx,sy);g.globalAlpha=1;
- // All committed boundaries are exported, irrespective of visibility or zoom.
- for(const s of trace)path(g,{...s,width:Math.max(s.width,1/Math.min(sx,sy)),opacity:Math.max(strokeOpacity(s),.65)});
- const z=Math.min(sx,sy);
+ // Keep original coordinates and count data; adjust only the exported annotation styling.
+ for(const s of trace)path(g,{...s,width:Math.max(s.width,a.boundary/z),opacity:Math.max(strokeOpacity(s),.85)});
+ function marker(x,y,r,fill){
+  g.beginPath();g.arc(x,y,r/z,0,Math.PI*2);
+  g.strokeStyle="#151a21";g.lineWidth=a.markerHalo/z;g.stroke();
+  g.fillStyle=fill;g.fill();g.strokeStyle="#ffffff";g.lineWidth=a.outline/z;g.stroke();
+ }
+ function label(text,x,y,color){
+  g.font="600 "+a.font/z+"px sans-serif";g.textBaseline="top";
+  const pad=a.pad/z,tw=g.measureText(text).width,th=a.font/z*1.35;
+  x=Math.max(pad,Math.min(src.width-tw-pad*2,x));y=Math.max(pad,Math.min(src.height-th-pad*2,y));
+  g.fillStyle="rgba(18,22,29,.88)";g.fillRect(x-pad,y-pad,tw+pad*2,th+pad*2);g.fillStyle=color;g.fillText(text,x,y);
+ }
  if(mode==="intercept"){
   for(const l of rows){
-   g.strokeStyle=l.vertical?"#42c5ff":"#ffdc48";g.lineWidth=2/z;g.setLineDash([9/z,5/z]);g.beginPath();
-   if(l.vertical){g.moveTo(l.position,0);g.lineTo(l.position,l.length)}else{g.moveTo(0,l.position);g.lineTo(l.length,l.position)}g.stroke();g.setLineDash([]);
-   g.fillStyle="#ff4040";g.strokeStyle="#fff";g.lineWidth=1/z;
-   for(const q of l.hits){g.beginPath();g.arc(l.vertical?l.position:q,l.vertical?q:l.position,4/z,0,Math.PI*2);g.fill();g.stroke()}
-   const label=l.name+"  自動:"+l.count+" 採用:"+l.used;
-   g.font=16/z+"px sans-serif";g.textBaseline="top";const x=l.vertical?l.position+8/z:8/z,y=l.vertical?8/z:l.position+8/z;
-   const tw=g.measureText(label).width;g.fillStyle="#151a21";g.fillRect(x-3/z,y-2/z,tw+6/z,20/z);g.fillStyle=l.vertical?"#42c5ff":"#ffdc48";g.fillText(label,x,y);
+   const color=l.vertical?"#42c5ff":"#ffdc48";
+   g.setLineDash(a.dash.map(v=>v/z));g.beginPath();
+   if(l.vertical){g.moveTo(l.position,0);g.lineTo(l.position,l.length)}else{g.moveTo(0,l.position);g.lineTo(l.length,l.position)}
+   g.strokeStyle="rgba(15,20,27,.8)";g.lineWidth=a.halo/z;g.stroke();
+   g.strokeStyle=color;g.lineWidth=a.line/z;g.stroke();
+   g.setLineDash([]);
   }
+  // Markers are drawn over all six lines so crossing measurement lines cannot obscure them.
+  for(const l of rows)for(const q of l.hits)marker(l.vertical?l.position:q,l.vertical?q:l.position,a.hitRadius,"#ff4040");
+  for(const l of rows)label(l.name+"  自動:"+l.count+" 採用:"+l.used,l.vertical?l.position+a.offset/z:a.offset/z,l.vertical?a.offset/z:l.position+a.offset/z,l.vertical?"#42c5ff":"#ffdc48");
  }else{
-  for(const m of marks){g.fillStyle=m.kind==="inside"?"#16b865":"#ffae30";g.strokeStyle="#fff";g.lineWidth=1/z;g.beginPath();g.arc(m.x,m.y,5/z,0,Math.PI*2);g.fill();g.stroke()}
+  for(const m of marks)marker(m.x,m.y,a.markerRadius,m.kind==="inside"?"#16b865":"#ffae30");
+  label("緑：内部粒（1）　橙：端部粒（0.5）",a.offset/z,a.offset/z,"#ffffff");
  }
+ if(mode==="intercept"&&rows.some(l=>l.used!==l.count))label("交点マーカーは自動検出位置。手動補正は数値のみ。",a.offset/z,src.height-(a.font*1.35+a.pad*2+a.offset)/z,"#ffffff");
  g.restore();
- if(mode==="plan"){g.font="16px sans-serif";g.textBaseline="top";const label="緑：内部粒（1）　橙：端部粒（0.5）";g.fillStyle="#151a21";g.fillRect(5,5,g.measureText(label).width+12,24);g.fillStyle="#fff";g.fillText(label,11,8)}
- if(mode==="intercept"&&rows.some(l=>l.used!==l.count)){
-  g.font="15px sans-serif";g.textBaseline="bottom";const label="交点マーカーは自動検出位置。手動補正は数値のみ。";
-  g.fillStyle="#151a21";g.fillRect(5,canvasHeight-26,g.measureText(label).width+12,24);g.fillStyle="#fff";g.fillText(label,11,canvasHeight-6);
- }
 }
 async function resultImage(src,trace,mode,rows,marks){
  const r={x:0,y:0,width:src.width,height:src.height};
