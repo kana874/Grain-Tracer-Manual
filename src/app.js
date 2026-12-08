@@ -14,25 +14,70 @@ const PREF_KEY="GrainTracerManual.preferences.v1";let hasPreferences=false, qual
 let source=null, preview=null, strokes=[], undo=[], redo=[], tool="free", draft=null, drag=null, cursor=null, zoom=1, ox=0, oy=0, cssW=1,cssH=1,dpr=1, generation=0, timer=0, frame=0, loading=false;
 const status=s=>{ $("status").textContent=s; $("notice").textContent=s; $("notice").title=s; $("notice").classList.toggle("error",/失敗|エラー|見つかりません|未対応/.test(s)); if(!source)$("empty").textContent=s; }, clamp=(v,a,b)=>Math.max(a,Math.min(b,v)), dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
 
-function measureIntersections(strokes,width,height,tolerance=3){
- const eps=1e-6;
+function strokeInterval(x0,d0,x1,d1,r,length){
+ const eps=1e-9;
+ if(Math.min(d0,d1)>r+eps||Math.max(d0,d1)<-r-eps)return null;
+ let low=Infinity,high=-Infinity;
+ function add(lo,hi){if(lo>hi+eps)return;low=Math.min(low,lo);high=Math.max(high,hi)}
+ for(const [x,d] of [[x0,d0],[x1,d1]])if(Math.abs(d)<=r+eps){const w=Math.sqrt(Math.max(0,r*r-d*d));add(x-w,x+w)}
+ const dx=x1-x0,dy=d1-d0,l2=dx*dx+dy*dy;
+ if(l2>eps*eps){
+  let lo=-Infinity,hi=Infinity,ok=true;
+  // a*z+b is bounded on the strip; z = x-x0.
+  function restrict(a,b,min,max){
+   if(Math.abs(a)<eps){if(b<min-eps||b>max+eps)ok=false;return}
+   const u=(min-b)/a,v=(max-b)/a;lo=Math.max(lo,Math.min(u,v));hi=Math.min(hi,Math.max(u,v));
+  }
+  restrict(dx,-dy*d0,0,l2);
+  const extent=r*Math.sqrt(l2);
+  restrict(-dy,-dx*d0,-extent,extent);
+  if(ok&&lo<=hi+eps)add(x0+lo,x0+hi);
+ }
+ low=Math.max(0,low);high=Math.min(length,high);
+ return low<=high+eps?[low,high]:null;
+}
+function measureIntersections(strokes,width,height,tolerance=0){
+ const eps=1e-6,gap=Math.max(0,Number.isFinite(tolerance)?tolerance:0);
  return [0,1,2,3,4,5].map(i=>{
   const vertical=i>=3,axis=vertical?"x":"y",other=vertical?"y":"x",position=(vertical?width:height)*(i%3+1)/4,length=vertical?height:width;
-  let hits=[],overlap=false;
+  const bands=[];let overlap=false,rawHits=0;
   for(const stroke of strokes){
+   // Use stored original-image stroke width, independent of zoom and opacity.
+   const radius=Number.isFinite(stroke.width)&&stroke.width>0?stroke.width/2:0;
    for(let j=1;j<stroke.points.length;j++){
     const a=stroke.points[j-1],b=stroke.points[j],da=a[axis]-position,db=b[axis]-position;
-    if(Math.abs(da)<=eps&&Math.abs(db)<=eps){if(Math.abs(a[other]-b[other])>eps)overlap=true;continue}
-    if((da>eps&&db>eps)||(da< -eps&&db< -eps))continue;
-    const t=Math.abs(da)<=eps?0:Math.abs(db)<=eps?1:da/(da-db);
-    if(t<0||t>1)continue;
-    const q=a[other]+(b[other]-a[other])*t;
-    if(q>=-eps&&q<=length+eps)hits.push(Math.max(0,Math.min(length,q)));
+    if(Math.min(da,db)>radius+eps||Math.max(da,db)<-radius-eps)continue;
+    if(Math.abs(da)<=eps&&Math.abs(db)<=eps&&Math.abs(a[other]-b[other])>eps)overlap=true;
+    let hit=null;
+    if(!(Math.abs(da)<=eps&&Math.abs(db)<=eps)&&!((da>eps&&db>eps)||(da< -eps&&db< -eps))){
+     const t=Math.abs(da)<=eps?0:Math.abs(db)<=eps?1:da/(da-db);
+     if(t>=0&&t<=1){const q=a[other]+(b[other]-a[other])*t;if(q>=-eps&&q<=length+eps){hit=Math.max(0,Math.min(length,q));rawHits++}}
+    }
+    const range=strokeInterval(a[other],da,b[other],db,radius,length);
+    if(range)bands.push({lo:range[0],hi:range[1],hit});
+    else if(hit!==null)bands.push({lo:hit,hi:hit,hit});
    }
   }
-  hits.sort((a,b)=>a-b);
-  const unique=[];for(const q of hits){if(!unique.length||q-unique.at(-1)>Math.max(eps,tolerance))unique.push(q);else if(q>=length-eps&&unique.at(-1)>eps)unique[unique.length-1]=q}
-  return {name:(vertical?"V":"H")+(i%3+1),vertical,position,length,hits:unique,merged:hits.length-unique.length,count:unique.reduce((n,v)=>n+(v<=eps||v>=length-eps?.5:1),0),overlap};
+  bands.sort((a,b)=>a.lo-b.lo||a.hi-b.hi);
+  const groups=[];
+  for(const band of bands){
+   let g=groups.at(-1);
+   if(!g||band.lo>g.hi+gap+eps){g={lo:band.lo,hi:band.hi,centers:[]};groups.push(g)}
+   else g.hi=Math.max(g.hi,band.hi);
+   if(band.hit!==null)g.centers.push(band.hit);
+  }
+  // A purely painted fringe without an actual centerline crossing is not a new intercept.
+  // Multiple crossings inside a continuous band represent one visible boundary.
+  const hits=[];let count=0;
+  for(const g of groups){
+   if(!g.centers.length)continue;
+   const first=g.centers.some(q=>q<=eps),last=g.centers.some(q=>q>=length-eps);
+   const interior=g.centers.some(q=>q>eps&&q<length-eps);
+   const weight=interior?1:.5;
+   const center=interior?g.centers.reduce((n,q)=>n+q,0)/g.centers.length:first?0:length;
+   hits.push(center);count+=weight;
+  }
+  return {name:(vertical?"V":"H")+(i%3+1),vertical,position,length,hits,merged:rawHits-hits.length,count,overlap};
  });
 }
 
@@ -111,12 +156,12 @@ async function decodeTiffRegion(file,h,rect,maxW,maxH,signal,onProgress=()=>{}){
 
 const DEFAULT_CALIBRATION=0.684949047;
 let autoCalibration=null,scalePicking=false,scalePoints=[];
-let mergeTolerance=3;
+let mergeTolerance=0;
 let calibration=null,measureVisible=false,measureCache=null,measureOverrides=Array(6).fill(null);
 function validCalibration(c){return c&&Number.isFinite(c.x)&&c.x>0&&Number.isFinite(c.y)&&c.y>0}
 function setCalibration(c){calibration=validCalibration(c)?{x:c.x,y:c.y,label:typeof c.label==="string"?c.label:"手動入力"}:null;$("calX").value=calibration?.x??"";$("calY").value=calibration?.y??""}
-function resetMeasurement(){mergeTolerance=3;$("mergeTolerance").value=mergeTolerance;stopScalePick();setCalibration(autoCalibration);measureVisible=false;$("showMeasure").checked=false;measureOverrides=Array(6).fill(null);measureCache=null}
-function restoreMeasurement(p){const m=p?.measurement;mergeTolerance=Number.isFinite(m?.mergeTolerance)&&m.mergeTolerance>=0&&m.mergeTolerance<=100?m.mergeTolerance:3;$("mergeTolerance").value=mergeTolerance;setCalibration(m?.calibration??autoCalibration);measureVisible=!!m?.visible;$("showMeasure").checked=measureVisible;measureOverrides=Array.from({length:6},(_,i)=>Number.isFinite(m?.overrides?.[i])&&m.overrides[i]>=0?m.overrides[i]:null);measureCache=null;updateMeasurement()}
+function resetMeasurement(){mergeTolerance=0;$("mergeTolerance").value=mergeTolerance;stopScalePick();setCalibration(autoCalibration);measureVisible=false;$("showMeasure").checked=false;measureOverrides=Array(6).fill(null);measureCache=null}
+function restoreMeasurement(p){const m=p?.measurement;mergeTolerance=Number.isFinite(m?.mergeTolerance)&&m.mergeTolerance>=0&&m.mergeTolerance<=100?m.mergeTolerance:0;$("mergeTolerance").value=mergeTolerance;setCalibration(m?.calibration??autoCalibration);measureVisible=!!m?.visible;$("showMeasure").checked=measureVisible;measureOverrides=Array.from({length:6},(_,i)=>Number.isFinite(m?.overrides?.[i])&&m.overrides[i]>=0?m.overrides[i]:null);measureCache=null;updateMeasurement()}
 function getMeasurement(){if(!source)return [];if(!measureCache||measureCache.strokes!==strokes||measureCache.source!==source)measureCache={strokes,source,lines:measureIntersections(strokes,source.width,source.height,mergeTolerance)};return measureCache.lines}
 function measurementRows(){return getMeasurement().map((l,i)=>({...l,used:measureOverrides[i]??l.count,actual:calibration?l.length*(l.vertical?calibration.y:calibration.x):l.length,unresolved:l.overlap&&measureOverrides[i]===null}))}
 function meanLength(rows){const count=rows.reduce((n,l)=>n+l.used,0);return count>0&&!rows.some(l=>l.unresolved)?rows.reduce((n,l)=>n+l.actual,0)/count:null}
@@ -161,9 +206,9 @@ function drawScalePick(c){if(!scalePicking||!scalePoints.length)return;c.save();
 
 $("showMeasure").onchange=()=>{measureVisible=$("showMeasure").checked;draw();autosave()};
 $("resetCounts").onclick=()=>{resetCorrections();updateMeasurement();autosave();draw()};
-$("mergeTolerance").onchange=()=>{const raw=$("mergeTolerance").value.trim(),n=Number(raw);if(!raw||!Number.isFinite(n)||n<0||n>100){$("mergeTolerance").value=mergeTolerance;status("重複除去距離は0〜100 pxで指定してください");return}mergeTolerance=n;resetCorrections();updateMeasurement();autosave();draw()};
+$("mergeTolerance").onchange=()=>{const raw=$("mergeTolerance").value.trim(),n=Number(raw);if(!raw||!Number.isFinite(n)||n<0||n>100){$("mergeTolerance").value=mergeTolerance;status("追加統合距離は0〜100 pxで指定してください");return}mergeTolerance=n;resetCorrections();updateMeasurement();autosave();draw()};
 for(let i=0;i<6;i++)$("count"+i).onchange=()=>{const s=$("count"+i).value.trim(),n=Number(s);if(s!==""&&(!Number.isFinite(n)||n<0)){status("補正交点数は0以上の数を入力してください");updateMeasurement();return}measureOverrides[i]=s===""?null:n;updateMeasurement();autosave()};
-$("measureCsv").onclick=()=>{if(!source||loading)return;const rows=measurementRows(),unit=calibration?"um":"px",csv=[["line","length_px","length_"+unit,"auto_count","corrected_count","overlap","cal_x_um_per_px","cal_y_um_per_px","calibration_source","mean_intercept_"+unit,"merge_tolerance_px","merged_hits"],...rows.map(l=>[l.name,l.length,l.actual,l.count,l.used,l.overlap,calibration?.x??"",calibration?.y??"",calibration?.label??"uncalibrated",meanLength([l])??"",mergeTolerance,l.merged]),...[[ "horizontal",rows.slice(0,3)],["vertical",rows.slice(3)],["total",rows]].map(([name,r])=>[name,"",r.reduce((n,l)=>n+l.actual,0),"",r.reduce((n,l)=>n+l.used,0),"",calibration?.x??"",calibration?.y??"",calibration?.label??"uncalibrated",meanLength(r)??"",mergeTolerance,r.reduce((n,l)=>n+l.merged,0)])].map(r=>r.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(",")).join("\r\n");download(new Blob(["\ufeff"+csv],{type:"text/csv;charset=utf-8"}),".intercepts.csv")};
+$("measureCsv").onclick=()=>{if(!source||loading)return;const rows=measurementRows(),unit=calibration?"um":"px",csv=[["line","length_px","length_"+unit,"auto_count","corrected_count","overlap","cal_x_um_per_px","cal_y_um_per_px","calibration_source","mean_intercept_"+unit,"extra_merge_gap_px","merged_hits","dedup_method"],...rows.map(l=>[l.name,l.length,l.actual,l.count,l.used,l.overlap,calibration?.x??"",calibration?.y??"",calibration?.label??"uncalibrated",meanLength([l])??"",mergeTolerance,l.merged,"stroke_width_union"]),...[[ "horizontal",rows.slice(0,3)],["vertical",rows.slice(3)],["total",rows]].map(([name,r])=>[name,"",r.reduce((n,l)=>n+l.actual,0),"",r.reduce((n,l)=>n+l.used,0),"",calibration?.x??"",calibration?.y??"",calibration?.label??"uncalibrated",meanLength(r)??"",mergeTolerance,r.reduce((n,l)=>n+l.merged,0),"stroke_width_union"])].map(r=>r.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(",")).join("\r\n");download(new Blob(["\ufeff"+csv],{type:"text/csv;charset=utf-8"}),".intercepts.csv")};
 
 const style=()=>({color:$("color").value,width:clamp(Number($("width").value)||1,1,100),opacity:clamp(Number($("strokeAlpha").value)/100,0,1)});
 const point=e=>{const r=canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top}};
