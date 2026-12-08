@@ -211,56 +211,85 @@ for(let i=0;i<6;i++)$("count"+i).onchange=()=>{const s=$("count"+i).value.trim()
 $("measureCsv").onclick=()=>{if(!source||loading)return;const rows=measurementRows(),unit=calibration?"um":"px",csv=[["line","length_px","length_"+unit,"auto_count","corrected_count","overlap","cal_x_um_per_px","cal_y_um_per_px","calibration_source","mean_intercept_"+unit,"extra_merge_gap_px","merged_hits","dedup_method"],...rows.map(l=>[l.name,l.length,l.actual,l.count,l.used,l.overlap,calibration?.x??"",calibration?.y??"",calibration?.label??"uncalibrated",meanLength([l])??"",mergeTolerance,l.merged,"stroke_width_union"]),...[[ "horizontal",rows.slice(0,3)],["vertical",rows.slice(3)],["total",rows]].map(([name,r])=>[name,"",r.reduce((n,l)=>n+l.actual,0),"",r.reduce((n,l)=>n+l.used,0),"",calibration?.x??"",calibration?.y??"",calibration?.label??"uncalibrated",meanLength(r)??"",mergeTolerance,r.reduce((n,l)=>n+l.merged,0),"stroke_width_union"])].map(r=>r.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(",")).join("\r\n");download(new Blob(["\ufeff"+csv],{type:"text/csv;charset=utf-8"}),".intercepts.csv")};
 
 
-function planMetrics(radius,marks,cal){
- const inside=marks.filter(m=>m.kind==="inside").length,edge=marks.filter(m=>m.kind==="edge").length,effective=inside+edge/2,area=Math.PI*radius*radius*(cal?cal.x*cal.y:1);
- const avg=effective>0?area/effective:null;
- const density=avg!==null&&cal?1e6/avg:null;
+function planMetrics(width,height,marks,cal){
+ const inside=marks.filter(m=>m.kind==="inside").length,edge=marks.filter(m=>m.kind==="edge").length,effective=inside+edge/2,area=width*height*(cal?cal.x*cal.y:1);
+ const avg=effective>0?area/effective:null,density=avg!==null&&cal?1e6/avg:null;
  return {inside,edge,effective,area,avg,root:avg===null?null:Math.sqrt(avg),ecd:avg===null?null:Math.sqrt(4*avg/Math.PI),density,G:density>0?1+Math.log2(density/15.5):null};
 }
-function planComponents(mask,w,h,scaleX,scaleY,circle){
- const queue=new Int32Array(w*h),marks=[],r2=circle.r*circle.r;
- for(let k=0;k<mask.length;k++){
-  if(mask[k])continue;
-  let head=0,tail=1,inside=false,outside=false,best=-1,bestScore=Infinity,edgeBest=-1,edgeScore=Infinity;
-  queue[0]=k;mask[k]=1;
-  while(head<tail){
-   const p=queue[head++],x=p%w,y=Math.floor(p/w),ox=(x+.5)/scaleX,oy=(y+.5)/scaleY,d2=(ox-circle.x)**2+(oy-circle.y)**2;
-   if(d2<=r2){
-    inside=true;
-    if(d2<bestScore){best=p;bestScore=d2}
-    const edgeDistance=r2-d2;if(edgeDistance<edgeScore){edgeBest=p;edgeScore=edgeDistance}
-   }else outside=true;
-   if(x>0&&!mask[p-1]){mask[p-1]=1;queue[tail++]=p-1}
-   if(x+1<w&&!mask[p+1]){mask[p+1]=1;queue[tail++]=p+1}
-   if(y>0&&!mask[p-w]){mask[p-w]=1;queue[tail++]=p-w}
-   if(y+1<h&&!mask[p+w]){mask[p+w]=1;queue[tail++]=p+w}
-  }
-  if(inside){
-   const p=outside?edgeBest:best;
-   marks.push({x:(p%w+.5)/scaleX,y:(Math.floor(p/w)+.5)/scaleY,kind:outside?"edge":"inside"});
+function planComponents(strokes,w,h,onProgress=()=>{}){
+ const eps=1e-9;
+ if(!Number.isSafeInteger(w)||!Number.isSafeInteger(h)||w<1||h<1||h>100000||w>100000)throw Error("原画像走査の寸法上限（各100,000 px）を超えています");
+ const segments=[];
+ for(const s of strokes){
+  const radius=(Number.isFinite(s.width)&&s.width>0?s.width:1)/2;
+  for(let j=1;j<s.points.length;j++){
+   const a=s.points[j-1],b=s.points[j];
+   const first=Math.max(0,Math.ceil(Math.min(a.y,b.y)-radius-.5-eps)),last=Math.min(h-1,Math.floor(Math.max(a.y,b.y)+radius-.5+eps));
+   if(first<=last)segments.push({a,b,radius,first,last});
   }
  }
- return marks;
+ segments.sort((a,b)=>a.first-b.first);
+ let active=[],next=0,prev=[],work=0;
+ const labels=[];
+ function root(a){let r=a;while(r.parent!==r)r=r.parent;while(a.parent!==a){const n=a.parent;a.parent=r;a=n}return r}
+ function prefer(a,b){return a.span>b.span||a.span===b.span&&Math.abs(a.y-h/2)<Math.abs(b.y-h/2)}
+ function join(a,b){
+  a=root(a);b=root(b);if(a===b)return a;
+  if(a.area<b.area)[a,b]=[b,a];b.parent=a;a.area+=b.area;a.edge=a.edge||b.edge;
+  if(prefer(b,a)){a.span=b.span;a.x=b.x;a.y=b.y}
+  return a;
+ }
+ function newLabel(){
+  if(labels.length>=1000000)throw Error("領域数が上限を超えました。粒界の描画を確認してください");
+  const a={parent:null,edge:false,area:0,span:0,x:0,y:0};a.parent=a;labels.push(a);return a;
+ }
+ for(let y=0;y<h;y++){
+  active=active.filter(s=>s.last>=y);
+  while(next<segments.length&&segments[next].first<=y)active.push(segments[next++]);
+  work+=active.length;if(work>50000000)throw Error("粒界の走査量が上限を超えました");
+  const blocked=[];
+  for(const s of active){
+   const r=strokeInterval(s.a.x,s.a.y-y-.5,s.b.x,s.b.y-y-.5,s.radius,w);
+   if(!r)continue;
+   // Cover every original-image pixel column touched by the interval at y+0.5.
+   const lo=Math.max(0,Math.min(w-1,Math.floor(r[0]+eps))),hi=Math.max(0,Math.min(w-1,Math.ceil(r[1]-eps)-1));
+   blocked.push([lo,Math.max(lo,hi)]);
+  }
+  blocked.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+  const occupied=[];
+  for(const b of blocked){const a=occupied.at(-1);if(a&&b[0]<=a[1]+1)a[1]=Math.max(a[1],b[1]);else occupied.push(b)}
+  const curr=[];let start=0,pi=0;
+  function free(lo,hi){
+   if(lo>hi)return;
+   while(pi<prev.length&&prev[pi].hi<lo)pi++;
+   let label=null;
+   for(let k=pi;k<prev.length&&prev[k].lo<=hi;k++)label=label?join(label,prev[k].label):root(prev[k].label);
+   label=label?root(label):newLabel();
+   const span=hi-lo+1,point={span,x:(lo+hi+1)/2,y:y+.5};
+   label.area+=span;label.edge=label.edge||lo===0||hi===w-1||y===0||y===h-1;
+   if(prefer(point,label)){label.span=span;label.x=point.x;label.y=point.y}
+   curr.push({lo,hi,label});
+  }
+  for(const b of occupied){free(start,b[0]-1);start=b[1]+1}
+  free(start,w-1);prev=curr;
+  if(y%128===0)onProgress(y/h);
+ }
+ onProgress(1);
+ return labels.filter(a=>a.parent===a&&a.area>0).map(a=>({x:a.x,y:a.y,kind:a.edge?"edge":"inside"}));
 }
-const PLAN_MAX_SIDE=2048;
-function newPlan(){return {diameter:90,cx:.5,cy:.5,visible:false,marks:[],origin:"manual",verified:false,stale:false,raster:null}}
+function newPlan(){return {scope:"full-image-v1",visible:false,marks:[],origin:"manual",verified:false,stale:false,raster:null}}
 let plan=newPlan(),planMode=null,planStrokes=null,planBusy=false;
-function planCircle(){
- if(!source)return null;const r=Math.min(source.width,source.height)*plan.diameter/200;
- return {x:clamp(plan.cx*source.width,r,source.width-r),y:clamp(plan.cy*source.height,r,source.height-r),r};
-}
 function resetPlan(){plan=newPlan();planMode=null;planStrokes=null;planBusy=false}
 function restorePlan(p){
  resetPlan();const q=p?.planimetric;if(!q||!source)return;
- plan.diameter=Number.isFinite(q.diameter)?clamp(q.diameter,10,98):90;
- plan.cx=Number.isFinite(q.cx)?clamp(q.cx,0,1):.5;plan.cy=Number.isFinite(q.cy)?clamp(q.cy,0,1):.5;
+ if(q.scope!=="full-image-v1"){plan.visible=!!q.visible;return} // Legacy circle markers are incompatible with full-image measurement.
  plan.visible=!!q.visible;plan.origin=q.origin==="auto"?"auto":q.origin==="edited"?"edited":"manual";
  plan.verified=!!q.verified;plan.stale=!!q.stale;plan.raster=typeof q.raster==="string"?q.raster:null;
- const c=planCircle();plan.marks=Array.isArray(q.marks)?q.marks.filter(m=>m&&["inside","edge"].includes(m.kind)&&Number.isFinite(m.x)&&Number.isFinite(m.y)&&m.x>=0&&m.y>=0&&m.x<=source.width&&m.y<=source.height&&Math.hypot(m.x-c.x,m.y-c.y)<=c.r+1e-6).map(m=>({x:m.x,y:m.y,kind:m.kind})):[];
- if(plan.origin!=="manual")planStrokes=strokes;
+ plan.marks=Array.isArray(q.marks)?q.marks.filter(m=>m&&["inside","edge"].includes(m.kind)&&Number.isFinite(m.x)&&Number.isFinite(m.y)&&m.x>=0&&m.y>=0&&m.x<=source.width&&m.y<=source.height).map(m=>({x:m.x,y:m.y,kind:m.kind})):[];
+ if(plan.marks.length)planStrokes=strokes;
 }
 function invalidatePlan(){
- if(plan.origin!=="manual"&&planStrokes!==strokes){plan.stale=true;plan.verified=false}
+ if(plan.marks.length&&planStrokes!==strokes){plan.stale=true;plan.verified=false}
 }
 function planChanged(){updatePlan();autosave();draw()}
 function stopPlanMode(){planMode=null}
@@ -268,77 +297,59 @@ function clearPlanMarks(){plan.marks=[];plan.origin="manual";plan.verified=false
 function updatePlan(){
  invalidatePlan();
  const enabled=!!source&&!loading&&!planBusy;
- for(const id of ["planShow","planDiameter","planCenter","planCenterReset","planAuto","planInside","planEdge","planRemove","planStop","planClear","planVerify","planCsv"])$(id).disabled=!enabled;
- $("planDiameter").disabled=!enabled||plan.marks.length>0;$("planCenter").disabled=!enabled||plan.marks.length>0;$("planCenterReset").disabled=!enabled||plan.marks.length>0;
+ for(const id of ["planShow","planAuto","planInside","planEdge","planRemove","planStop","planClear","planVerify","planCsv"])$(id).disabled=!enabled;
  $("planAuto").disabled=!enabled||!strokes.length;$("planRemove").disabled=!enabled||!plan.marks.length;$("planClear").disabled=!enabled||!plan.marks.length;$("planVerify").disabled=!enabled||!plan.marks.length||plan.stale;$("planCsv").disabled=!enabled||!plan.marks.length||plan.stale;$("planStop").disabled=!planMode;
- $("planShow").checked=plan.visible;$("planDiameter").value=String(plan.diameter);
- for(const [id,mode] of [["planCenter","center"],["planInside","inside"],["planEdge","edge"],["planRemove","remove"]])$(id).classList.toggle("active",planMode===mode);
- const c=planCircle(),m=c?planMetrics(c.r,plan.marks,calibration):null,unit=calibration?"µm":"px",fmt=v=>v===null?"—":v.toLocaleString("ja-JP",{maximumFractionDigits:3});
+ $("planShow").checked=plan.visible;
+ for(const [id,mode] of [["planInside","inside"],["planEdge","edge"],["planRemove","remove"]])$(id).classList.toggle("active",planMode===mode);
+ const m=source?planMetrics(source.width,source.height,plan.marks,calibration):null,unit=calibration?"µm":"px",fmt=v=>v===null?"—":v.toLocaleString("ja-JP",{maximumFractionDigits:3});
  $("planCounts").textContent=m?"内部 "+m.inside+" ｜ 境界 "+m.edge+" ｜ 換算粒数 "+fmt(m.effective):"画像を開いてください";
  $("planArea").textContent=m?"測定面積 "+fmt(m.area)+" "+unit+"²":"—";
  $("planMeanArea").textContent=m&&!plan.stale?"平均粒面積 "+fmt(m.avg)+" "+unit+"²":"平均粒面積 —";
  $("planRoot").textContent=m&&!plan.stale?"平均粒径 √A "+fmt(m.root)+" "+unit:"平均粒径 √A —";
  $("planEcd").textContent=m&&!plan.stale?"円相当径 "+fmt(m.ecd)+" "+unit:"円相当径 —";
- $("planDensity").textContent=m&&calibration&&!plan.stale?"粒数密度 "+fmt(m.density)+" 個/mm² ｜ ASTM G "+fmt(m.G):"粒数密度・G —";
- const action={center:"円の中心をクリック",inside:"円内に完全に収まる粒の中をクリック",edge:"円周にかかる粒の円内部分をクリック",remove:"削除するマーカーをクリック"}[planMode];
- const flags=[planBusy?"自動検出中":action,plan.stale?"粒界変更あり：再検出してください":plan.marks.length?(plan.verified?"目視確認済み":"暫定結果：粒界とマーカーを目視確認"):null,plan.raster?"自動検出マスク "+plan.raster:null,m&&m.effective>0&&m.effective<50?"少数粒：追加視野を検討":null,calibration&&Math.abs(calibration.x-calibration.y)>1e-9?"X/Y校正値が異なるため実寸では楕円":null];
- $("planStatus").textContent=flags.filter(Boolean).join(" ｜ ")||"内部粒1、境界粒0.5。校正は粒径測定タブで共通設定。";
+ $("planDensity").textContent=m&&calibration&&!plan.stale?"粒数密度 "+fmt(m.density)+" 個/mm² ｜ 参考 G "+fmt(m.G):"粒数密度・G —";
+ const action={inside:"粒界線だけで閉じた粒の中をクリック",edge:"画像の四辺に接する粒の中をクリック",remove:"削除するマーカーをクリック"}[planMode];
+ const flags=[planBusy?"自動検出中":action,plan.stale?"粒界変更あり：再検出してください":plan.marks.length?(plan.verified?"目視確認済み":"暫定結果：粒界とマーカーを目視確認"):null,plan.raster?"原画像走査 "+plan.raster:null,m&&m.effective>0&&m.effective<50?"少数粒：追加視野を検討":null];
+ $("planStatus").textContent=flags.filter(Boolean).join(" ｜ ")||"画像全域：内部粒1、画像端に接する粒0.5（角も0.5）。校正は粒径測定タブで共通設定。";
 }
 function drawPlan(c){
  if(!source||!plan.visible)return;
- const circle=planCircle();c.save();c.globalAlpha=1;c.strokeStyle="#37c8ff";c.lineWidth=2/zoom;c.setLineDash([8/zoom,4/zoom]);c.beginPath();c.arc(circle.x,circle.y,circle.r,0,Math.PI*2);c.stroke();c.setLineDash([]);
+ c.save();c.globalAlpha=1;
  for(const m of plan.marks){c.fillStyle=m.kind==="inside"?"#16b865":"#ffae30";c.strokeStyle="white";c.lineWidth=1/zoom;c.beginPath();c.arc(m.x,m.y,4/zoom,0,Math.PI*2);c.fill();c.stroke()}
  c.restore();
 }
 function startPlanMode(mode){
- if(!source||loading||planBusy)return;if(mode==="center"&&plan.marks.length)return;
+ if(!source||loading||planBusy)return;
  cancel();plan.visible=true;planMode=mode;canvas.style.cursor="crosshair";controls();autosave();
 }
 function planClick(q){
- const c=planCircle();if(!c)return;
- if(planMode==="center"){
-  plan.cx=clamp(q.x,c.r,source.width-c.r)/source.width;plan.cy=clamp(q.y,c.r,source.height-c.r)/source.height;stopPlanMode();planChanged();return;
- }
  if(planMode==="remove"){
   let best=-1,d=12/zoom;for(let i=0;i<plan.marks.length;i++){const n=dist(q,plan.marks[i]);if(n<d){best=i;d=n}}
   if(best>=0){plan.marks=plan.marks.filter((_,i)=>i!==best);plan.verified=false;if(plan.origin==="auto")plan.origin="edited";planChanged()}return;
  }
- if(Math.hypot(q.x-c.x,q.y-c.y)>c.r){status("円内の粒または境界粒の円内部分をクリックしてください");return}
  if(plan.stale){status("粒界が変更されています。再検出またはマーカーをリセットしてください");return}
  // Clicking an existing marker changes its classification instead of adding it twice.
  const existing=plan.marks.findIndex(m=>dist(q,m)<=6/zoom);
  if(existing>=0){plan.marks=plan.marks.map((m,i)=>i===existing?{...m,kind:planMode}:m)}else plan.marks=[...plan.marks,{x:q.x,y:q.y,kind:planMode}];
- if(plan.origin==="auto")plan.origin="edited";plan.verified=false;planChanged();
+ if(plan.origin==="auto")plan.origin="edited";planStrokes=strokes;plan.verified=false;planChanged();
 }
 async function autoPlan(){
  if(!source||loading||planBusy||!strokes.length)return;
  if(plan.marks.length&&!window.confirm("現在の求積法マーカーを自動検出結果で置き換えますか？"))return;
  cancel();planBusy=true;plan.visible=true;controls();
- const src=source,trace=strokes,circle=planCircle();
+ const src=source,trace=strokes;
  try{
   // Yield once so the browser can display the busy state before bounded computation.
   await new Promise(r=>setTimeout(r,0));
   if(source!==src||strokes!==trace)return;
-  const ratio=Math.min(1,PLAN_MAX_SIDE/Math.max(src.width,src.height)),w=Math.max(1,Math.round(src.width*ratio)),h=Math.max(1,Math.round(src.height*ratio)),sx=w/src.width,sy=h/src.height;
-  const c=document.createElement("canvas");c.width=w;c.height=h;const g=c.getContext("2d",{willReadFrequently:true});
-  g.setTransform(sx,0,0,sy,0,0);g.strokeStyle="#000";g.lineCap="round";g.lineJoin="round";
-  for(const s of trace){
-   if(s.points.length<2)continue;g.lineWidth=Math.max(s.width||1,1.5/Math.min(sx,sy));
-   g.beginPath();g.moveTo(s.points[0].x,s.points[0].y);for(const p of s.points.slice(1))g.lineTo(p.x,p.y);g.stroke();
-  }
-  const rgba=g.getImageData(0,0,w,h).data,mask=new Uint8Array(w*h);
-  for(let i=0;i<mask.length;i++)mask[i]=rgba[i*4+3]>=64?1:0;
-  const marks=planComponents(mask,w,h,sx,sy,circle);
+  const marks=planComponents(trace,src.width,src.height,n=>status("求積法 原画像走査 "+Math.round(n*100)+"%"));
   if(source!==src||strokes!==trace)return;
-  plan.marks=marks;plan.origin="auto";plan.verified=false;plan.stale=false;plan.raster=w+"×"+h;planStrokes=trace;
-  status("求積法の暫定検出 "+marks.length+" 粒：開いた粒界・微小粒・誤分割を目視確認してください");
+  plan.marks=marks;plan.origin="auto";plan.verified=false;plan.stale=false;plan.raster=src.width+"×"+src.height+" px";planStrokes=trace;
+  status("求積法の暫定検出 "+marks.length+" 粒：閉じていない粒界・微小粒・誤分割を目視確認してください");
  }catch(e){status("求積法の自動検出失敗: "+e.message)}
  finally{planBusy=false;planChanged()}
 }
 $("planShow").onchange=()=>{plan.visible=$("planShow").checked;if(!plan.visible)stopPlanMode();planChanged()};
-$("planDiameter").onchange=()=>{if(plan.marks.length)return;const n=Number($("planDiameter").value);if(!Number.isFinite(n)||n<10||n>98){updatePlan();return}plan.diameter=n;plan.visible=true;planChanged()};
-$("planCenter").onclick=()=>startPlanMode("center");
-$("planCenterReset").onclick=()=>{if(plan.marks.length)return;plan.cx=plan.cy=.5;plan.visible=true;planChanged()};
 $("planInside").onclick=()=>startPlanMode("inside");$("planEdge").onclick=()=>startPlanMode("edge");$("planRemove").onclick=()=>startPlanMode("remove");
 $("planStop").onclick=()=>{stopPlanMode();controls()};
 $("planClear").onclick=()=>{if(!plan.marks.length||window.confirm("求積法のマーカーだけをリセットしますか？")){clearPlanMarks();planChanged()}};
@@ -346,8 +357,8 @@ $("planAuto").onclick=()=>void autoPlan();
 $("planVerify").onclick=()=>{if(plan.marks.length&&!plan.stale){plan.verified=true;stopPlanMode();planChanged()}};
 $("planCsv").onclick=()=>{
  if(!source||loading||plan.stale||!plan.marks.length)return;
- const c=planCircle(),m=planMetrics(c.r,plan.marks,calibration),unit=calibration?"um":"px";
- const rows=[["method","inside","edge","equivalent_count","area_"+unit+"2","mean_area_"+unit+"2","sqrt_mean_area_"+unit,"equivalent_circle_diameter_"+unit,"grains_per_mm2","astm_G","cal_x_um_per_px","cal_y_um_per_px","circle_x_px","circle_y_px","radius_px","count_source","reviewed","raster"],["Jeffries",m.inside,m.edge,m.effective,m.area,m.avg??"",m.root??"",m.ecd??"",m.density??"",m.G??"",calibration?.x??"",calibration?.y??"",c.x,c.y,c.r,plan.origin,plan.verified,plan.raster??""]];
+ const m=planMetrics(source.width,source.height,plan.marks,calibration),unit=calibration?"um":"px";
+ const rows=[["method","inside","edge","equivalent_count","area_"+unit+"2","mean_area_"+unit+"2","sqrt_mean_area_"+unit,"equivalent_circle_diameter_"+unit,"grains_per_mm2","reference_G","cal_x_um_per_px","cal_y_um_per_px","image_width_px","image_height_px","scope","count_source","reviewed","scan_resolution"],["full_image_half_edge",m.inside,m.edge,m.effective,m.area,m.avg??"",m.root??"",m.ecd??"",m.density??"",m.G??"",calibration?.x??"",calibration?.y??"",source.width,source.height,plan.scope,plan.origin,plan.verified,plan.raster??""]];
  const csv=rows.map(r=>r.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(",")).join("\r\n");download(new Blob(["\ufeff"+csv],{type:"text/csv;charset=utf-8"}),".planimetric.csv");
 };
 
