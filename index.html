@@ -63,7 +63,7 @@ main{flex:1 1 0;min-height:0}
 #panel-plan input[type=number]{width:62px;padding:4px;font-size:12px}
 @media(max-width:850px){#panel-plan{grid-template-columns:275px 310px 235px}}
 </style></head><body>
-<header id="titlebar"><h1>GrainTracer Manual <small class="hint">v0.2.16-alpha</small></h1><div class="quick-tools" aria-label="クイック操作"><button id="save" title="Ctrl+S">保存</button><button id="undo" title="Ctrl+Z：折れ線は頂点単位">戻す</button><button id="redo" title="Ctrl+Y / Ctrl+Shift+Z">やり直す</button></div><span id="activeToolLabel" class="active-tool-label">ツール：ペン</span></header>
+<header id="titlebar"><h1>GrainTracer Manual <small class="hint">v0.2.17-alpha</small></h1><div class="quick-tools" aria-label="クイック操作"><button id="save" title="Ctrl+S">保存</button><button id="undo" title="Ctrl+Z：折れ線は頂点単位">戻す</button><button id="redo" title="Ctrl+Y / Ctrl+Shift+Z">やり直す</button></div><span id="activeToolLabel" class="active-tool-label">ツール：ペン</span></header>
 <div id="ribbon" aria-label="操作リボン">
 <div id="ribbon-nav"><div id="ribbonTabs" role="tablist" aria-label="メニュー"><button id="tab-file" data-ribbon-tab="file" role="tab" aria-controls="panel-file" aria-selected="true" tabindex="0">ファイル</button><button id="tab-draw" data-ribbon-tab="draw" role="tab" aria-controls="panel-draw" aria-selected="false" tabindex="-1">描画</button><button id="tab-edit" data-ribbon-tab="edit" role="tab" aria-controls="panel-edit" aria-selected="false" tabindex="-1">線の編集</button><button id="tab-view" data-ribbon-tab="view" role="tab" aria-controls="panel-view" aria-selected="false" tabindex="-1">表示</button><button id="tab-quality" data-ribbon-tab="quality" role="tab" aria-controls="panel-quality" aria-selected="false" tabindex="-1">画質調整</button><button id="tab-scale" data-ribbon-tab="scale" role="tab" aria-controls="panel-scale" aria-selected="false" tabindex="-1">スケール設定</button><button id="tab-measure" data-ribbon-tab="measure" role="tab" aria-controls="panel-measure" aria-selected="false" tabindex="-1">切片法</button><button id="tab-plan" data-ribbon-tab="plan" role="tab" aria-controls="panel-plan" aria-selected="false" tabindex="-1">求積法</button></div><button id="toggleRibbon" type="button" aria-controls="ribbonPanels" aria-expanded="true" title="Ctrl+F1：リボンの表示／折りたたみ">リボンを折りたたむ ▴</button></div>
 <div id="ribbonPanels">
@@ -1199,7 +1199,7 @@ function drawResultAnnotations(g,src,trace,mode,rows,marks,canvasWidth,canvasHei
   }
   // Markers are drawn over all six lines so crossing measurement lines cannot obscure them.
   for(const l of rows)for(const q of l.hits)marker(l.vertical?l.position:q,l.vertical?q:l.position,a.hitRadius,"#ff4040");
-  for(const l of rows)label(l.name+"  自動:"+l.count+" 採用:"+l.used,l.vertical?l.position+a.offset/z:a.offset/z,l.vertical?a.offset/z:l.position+a.offset/z,l.vertical?"#42c5ff":"#ffdc48");
+  for(const l of rows)label(l.name,l.vertical?l.position+a.offset/z:a.offset/z,l.vertical?a.offset/z:l.position+a.offset/z,l.vertical?"#42c5ff":"#ffdc48");
  }else{
   for(const m of marks)marker(m.x,m.y,a.markerRadius,m.kind==="inside"?"#16b865":"#ffae30");
   label("緑：内部粒（1）　橙：端部粒（0.5）",a.offset/z,a.offset/z,"#ffffff");

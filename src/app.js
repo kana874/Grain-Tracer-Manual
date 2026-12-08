@@ -682,7 +682,7 @@ function drawResultAnnotations(g,src,trace,mode,rows,marks,canvasWidth,canvasHei
   }
   // Markers are drawn over all six lines so crossing measurement lines cannot obscure them.
   for(const l of rows)for(const q of l.hits)marker(l.vertical?l.position:q,l.vertical?q:l.position,a.hitRadius,"#ff4040");
-  for(const l of rows)label(l.name+"  自動:"+l.count+" 採用:"+l.used,l.vertical?l.position+a.offset/z:a.offset/z,l.vertical?a.offset/z:l.position+a.offset/z,l.vertical?"#42c5ff":"#ffdc48");
+  for(const l of rows)label(l.name,l.vertical?l.position+a.offset/z:a.offset/z,l.vertical?a.offset/z:l.position+a.offset/z,l.vertical?"#42c5ff":"#ffdc48");
  }else{
   for(const m of marks)marker(m.x,m.y,a.markerRadius,m.kind==="inside"?"#16b865":"#ffae30");
   label("緑：内部粒（1）　橙：端部粒（0.5）",a.offset/z,a.offset/z,"#ffffff");
