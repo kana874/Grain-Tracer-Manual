@@ -40,7 +40,18 @@ export async function readVsiMeta(file,stack){
  function one(tag,len,kind){const matches=candidates.filter(n=>n.tag===tag&&n.size===len&&(kind===undefined||(n.flags&0xfff)===kind));if(!matches.length)return null;const values=matches.map(n=>Array.from(new Uint8Array(v.buffer,n.start,n.size)).join(","));return values.every(s=>s===values[0])?matches[0]:null}
  const rect=one(2053,16);if(rect){const w=i(v,rect.start+8),h=i(v,rect.start+12);if(w>0&&h>0){result.width=w;result.height=h}}
  const origin=one(2410,8);if(origin){result.originX=i(v,origin.start);result.originY=i(v,origin.start+4)}
- // Calibration not interpreted until unit and per-stack metadata are validated.
+ // Select only pixel size and unit belonging to this stack's settings.
+ const settings=candidates.filter(n=>n.parents.at(-1)?.tag===2005);
+ const sizes=settings.filter(n=>n.tag===2019&&n.size===16&&[0x104,0x10c,0x117].includes(n.flags&0xfff));
+ const units=settings.filter(n=>n.tag===2020&&n.size>0&&n.size<=128);
+ const factorFor=function physicalUnitFactor(unit){
+ const s=String(unit??"").replace(/\0/g,"").trim().toLowerCase().replace(/μ/g,"µ").replace(/\s/g,"");
+ return ({"µm":1,"um":1,"micrometer":1,"micrometre":1,"micron":1,"10^-6m^1":1,"10^-6m":1,"nm":.001,"10^-9m^1":.001,"mm":1000,"10^-3m^1":1000,"m":1e6,"10^0m^1":1e6})[s]??null;
+};
+ const factors=units.map(n=>{const raw=new Uint8Array(v.buffer,v.byteOffset+n.start,n.size);const kind=n.flags&0xfff;let unit="";if(kind===0xd||kind===0x200||raw.length>1&&raw[1]===0){unit=new TextDecoder("utf-16le").decode(raw)}else unit=new TextDecoder().decode(raw);return factorFor(unit)});
+ const values=sizes.map(n=>[v.getFloat64(n.start,true),v.getFloat64(n.start+8,true)]);
+ if(values.length&&factors.length&&factors[0]!==null&&factors.every(f=>f===factors[0])&&values.every(a=>a.every((x,j)=>Number.isFinite(x)&&x>0&&x===values[0][j]))){result.calibration={x:values[0][0]*factors[0],y:values[0][1]*factors[0],label:"VSIメタデータ (stack"+stack+")"}}
+
  return result;
 }
 export async function parseEts(file,meta={}){

@@ -5,6 +5,7 @@ import {fingerprintSource} from "./fingerprint.js";
 import {QUALITY_DEFAULTS,QUALITY_LIMITS,normalizeQuality,adjustPixels,recommendColors} from "./imaging.js";
 const $=id=>document.getElementById(id), canvas=$("view"), ctx=canvas.getContext("2d");
 let ets=null,vsiChoices=[];
+let tiffFile=null,tiffHeader=null;
 let bmpFile=null,bmpHeader=null,detail=null,detailKey='',detailTimer=0,detailAbort=null;
 let selectedStroke=-1;
 const RIBBON_KEY="GrainTracerManual.ribbon.v1",RIBBON_TABS=["file","draw","edit","view","quality","measure"];let ribbonTab="file",ribbonCollapsed=false;
@@ -34,19 +35,95 @@ function measureIntersections(strokes,width,height){
   return {name:(vertical?"V":"H")+(i%3+1),vertical,position,length,hits:unique,count:unique.reduce((n,v)=>n+(v<=eps||v>=length-eps?.5:1),0),overlap};
  });
 }
+
+function physicalUnitFactor(unit){
+ const s=String(unit??"").replace(/\0/g,"").trim().toLowerCase().replace(/μ/g,"µ").replace(/\s/g,"");
+ return ({"µm":1,"um":1,"micrometer":1,"micrometre":1,"micron":1,"10^-6m^1":1,"10^-6m":1,"nm":.001,"10^-9m^1":.001,"mm":1000,"10^-3m^1":1000,"m":1e6,"10^0m^1":1e6})[s]??null;
+}
+async function tiffRead(file,offset,size){
+ if(!Number.isSafeInteger(offset)||!Number.isSafeInteger(size)||offset<0||size<0||offset+size>file.size||size>64*1024*1024)throw Error("TIFFデータ範囲が不正／未対応");
+ return new DataView(await file.slice(offset,offset+size).arrayBuffer());
+}
+async function parseTiff(file){
+ const head=await tiffRead(file,0,8),le=head.getUint16(0,false)===0x4949;
+ if(!le&&head.getUint16(0,false)!==0x4d4d)throw Error("TIFFヘッダー不正");
+ if(head.getUint16(2,le)!==42)throw Error("Classic TIFFのみ対応（BigTIFFは未対応）");
+ const off=head.getUint32(4,le),count=(await tiffRead(file,off,2)).getUint16(0,le);
+ if(!count||count>4096)throw Error("TIFF IFD不正");
+ const ifd=await tiffRead(file,off+2,count*12+4),tags=new Map();
+ const next=ifd.getUint32(count*12,le);
+ for(let j=0;j<count;j++){let p=j*12;tags.set(ifd.getUint16(p,le),{type:ifd.getUint16(p+2,le),n:ifd.getUint32(p+4,le),p:p+8})}
+ async function values(tag){
+  const t=tags.get(tag);if(!t)return [];
+  const size=({1:1,2:1,3:2,4:4})[t.type];if(!size||t.n>16*1024*1024)throw Error("TIFFタグ形式未対応: "+tag);
+  const bytes=t.n*size,v=bytes<=4?new DataView(ifd.buffer,ifd.byteOffset+t.p,4):await tiffRead(file,ifd.getUint32(t.p,le),bytes);
+  if(t.type===2)return new TextDecoder().decode(new Uint8Array(v.buffer,v.byteOffset,t.n)).replace(/\0+$/,"");
+  return Array.from({length:t.n},(_,j)=>size===1?v.getUint8(j):size===2?v.getUint16(j*2,le):v.getUint32(j*4,le));
+ }
+ const one=async(tag,fallback)=>{const a=await values(tag);return a[0]??fallback};
+ const width=await one(256,0),height=await one(257,0),compression=await one(259,1),photo=await one(262,-1),channels=await one(277,1),bits=await values(258),planar=await one(284,1),orientation=await one(274,1),rowsPerStrip=await one(278,height),predictor=await one(317,1),sampleFormat=await values(339);
+ if(!width||!height||width>1e7||height>1e7||!rowsPerStrip||compression!==1||planar!==1||orientation!==1||predictor!==1||!bits.length||bits.some(b=>b!==8)||sampleFormat.some(b=>b!==1)||!((channels===3&&photo===2)||(channels===1&&[0,1].includes(photo))))throw Error("TIFFは非圧縮8bit RGB/グレー・ストリップ・通常方向のみ対応");
+ const offsets=await values(273),byteCounts=await values(279),strips=Math.ceil(height/rowsPerStrip),rowBytes=width*channels;
+ if(offsets.length!==strips||byteCounts.length!==strips||rowBytes>64*1024*1024||offsets.some((o,i)=>!Number.isSafeInteger(o)||o<8||byteCounts[i]<Math.min(rowsPerStrip,height-i*rowsPerStrip)*rowBytes||o+byteCounts[i]>file.size))throw Error("TIFFストリップ範囲が不正");
+ let autoCalibration=null;
+ try{
+  const description=await values(270);
+  if(typeof description==="string"&&/<(?:\w+:)?OME[\s>]/.test(description)){
+   const doc=new DOMParser().parseFromString(description,"application/xml");
+   const root=doc.documentElement;
+   if(root.localName==="OME"&&!doc.getElementsByTagName("parsererror").length){
+    const images=Array.from(doc.getElementsByTagNameNS("*","Image"));
+    // Only a single matching image/plane can identify calibration without guessing.
+    if(images.length===1&&!next){
+     const px=images[0].getElementsByTagNameNS("*","Pixels")[0];
+     if(px&&Number(px.getAttribute("SizeX"))===width&&Number(px.getAttribute("SizeY"))===height){
+      const x=Number(px.getAttribute("PhysicalSizeX"))*physicalUnitFactor(px.getAttribute("PhysicalSizeXUnit")||"µm");
+      const y=Number(px.getAttribute("PhysicalSizeY"))*physicalUnitFactor(px.getAttribute("PhysicalSizeYUnit")||"µm");
+      if(validCalibration({x,y}))autoCalibration={x,y,label:"OME-TIFFメタデータ"};
+     }
+    }
+   }
+  }
+ }catch(e){/* absent/unreadable calibration never prevents valid pixel decoding */}
+ return {width,height,bitDepth:channels*8,channels,photo,rowsPerStrip,rowBytes,offsets,autoCalibration};
+}
+async function decodeTiffRegion(file,h,rect,maxW,maxH,signal,onProgress=()=>{}){
+ const x=Math.max(0,Math.floor(rect.x)),y=Math.max(0,Math.floor(rect.y)),w=Math.min(h.width-x,Math.ceil(rect.width)),height=Math.min(h.height-y,Math.ceil(rect.height));
+ if(w<1||height<1)return null;
+ const p=computePreviewSize(w,height,maxW,maxH),out=new ImageData(p.width,p.height);
+ let cache=null,cacheStart=-1,cacheEnd=-1;
+ for(let j=0;j<p.height;j++){
+  if(signal?.aborted)throw new DOMException("Aborted","AbortError");
+  const sy=y+Math.min(height-1,Math.floor((j+.5)*height/p.height)),strip=Math.floor(sy/h.rowsPerStrip),stripStart=strip*h.rowsPerStrip;
+  if(sy<cacheStart||sy>=cacheEnd){
+   const n=Math.min(Math.max(1,Math.floor(4*1024*1024/h.rowBytes)),Math.min(h.rowsPerStrip,h.height-stripStart)-(sy-stripStart));
+   const v=await tiffRead(file,h.offsets[strip]+(sy-stripStart)*h.rowBytes,n*h.rowBytes);
+   cache=new Uint8Array(v.buffer,v.byteOffset,v.byteLength);cacheStart=sy;cacheEnd=sy+n;
+  }
+  for(let i=0;i<p.width;i++){
+   const sx=x+Math.min(w-1,Math.floor((i+.5)*w/p.width)),src=(sy-cacheStart)*h.rowBytes+sx*h.channels,dst=(j*p.width+i)*4;
+   if(h.channels===3){out.data[dst]=cache[src];out.data[dst+1]=cache[src+1];out.data[dst+2]=cache[src+2]}else{const v=h.photo===0?255-cache[src]:cache[src];out.data[dst]=out.data[dst+1]=out.data[dst+2]=v}out.data[dst+3]=255;
+  }
+  if(j%32===0)onProgress(j/p.height);
+ }
+ onProgress(1);return {x,y,width:w,height,imageData:out};
+}
+
 const DEFAULT_CALIBRATION=0.684949047;
+let autoCalibration=null,scalePicking=false,scalePoints=[];
 let calibration=null,measureVisible=false,measureCache=null,measureOverrides=Array(6).fill(null);
 function validCalibration(c){return c&&Number.isFinite(c.x)&&c.x>0&&Number.isFinite(c.y)&&c.y>0}
 function setCalibration(c){calibration=validCalibration(c)?{x:c.x,y:c.y,label:typeof c.label==="string"?c.label:"手動入力"}:null;$("calX").value=calibration?.x??"";$("calY").value=calibration?.y??""}
-function resetMeasurement(){setCalibration(null);measureVisible=false;$("showMeasure").checked=false;measureOverrides=Array(6).fill(null);measureCache=null}
-function restoreMeasurement(p){const m=p?.measurement;setCalibration(m?.calibration);measureVisible=!!m?.visible;$("showMeasure").checked=measureVisible;measureOverrides=Array.from({length:6},(_,i)=>Number.isFinite(m?.overrides?.[i])&&m.overrides[i]>=0?m.overrides[i]:null);measureCache=null;updateMeasurement()}
+function resetMeasurement(){stopScalePick();setCalibration(autoCalibration);measureVisible=false;$("showMeasure").checked=false;measureOverrides=Array(6).fill(null);measureCache=null}
+function restoreMeasurement(p){const m=p?.measurement;setCalibration(m?.calibration??autoCalibration);measureVisible=!!m?.visible;$("showMeasure").checked=measureVisible;measureOverrides=Array.from({length:6},(_,i)=>Number.isFinite(m?.overrides?.[i])&&m.overrides[i]>=0?m.overrides[i]:null);measureCache=null;updateMeasurement()}
 function getMeasurement(){if(!source)return [];if(!measureCache||measureCache.strokes!==strokes||measureCache.source!==source)measureCache={strokes,source,lines:measureIntersections(strokes,source.width,source.height)};return measureCache.lines}
 function measurementRows(){return getMeasurement().map((l,i)=>({...l,used:measureOverrides[i]??l.count,actual:calibration?l.length*(l.vertical?calibration.y:calibration.x):l.length,unresolved:l.overlap&&measureOverrides[i]===null}))}
 function meanLength(rows){const count=rows.reduce((n,l)=>n+l.used,0);return count>0&&!rows.some(l=>l.unresolved)?rows.reduce((n,l)=>n+l.actual,0)/count:null}
 function formatMean(v){return v===null?"—":v.toFixed(2)+(calibration?" µm":" px")}
 function updateMeasurement(){
  const enabled=!!source&&!loading;
- for(const id of ["calX","calY","applyCal","presetCal","clearCal","showMeasure","measureCsv","resetCounts"])$(id).disabled=!enabled;
+ for(const id of ["calX","calY","applyCal","presetCal","clearCal","showMeasure","measureCsv","resetCounts","scalePick","scaleLength","scaleUnit"])$(id).disabled=!enabled;
+ $("autoCal").disabled=!enabled||!validCalibration(autoCalibration);$("scaleApply").disabled=!enabled||!scalePicking||scalePoints.length!==2;$("scaleCancel").disabled=!scalePicking;$("scaleStatus").textContent=scalePicking?(scalePoints.length===2?"選択距離 "+dist(scalePoints[0],scalePoints[1]).toFixed(2)+" px":"スケールバーの"+(scalePoints.length+1)+"点目をクリック"):"スケールバー校正（正方画素を仮定）";
  $("calStatus").textContent=calibration?"校正: "+calibration.label+"（X "+calibration.x+" / Y "+calibration.y+" µm/px）":"未校正（pxのみ）";
  const rows=measurementRows(),unit=calibration?"µm":"px";
  const warning=source?.format==="vsi-ets"&&(source.sizeSource==="tile-grid"||!source.originKnown)?" ｜ VSI寸法・原点要確認":"";
@@ -54,7 +131,7 @@ function updateMeasurement(){
  for(let i=0;i<6;i++){
   const l=rows[i],input=$("count"+i);
   input.disabled=!enabled;input.value=measureOverrides[i]??"";
-  $("result"+i).textContent=l?l.name+" "+l.actual.toFixed(2)+" "+unit+" / 自動 "+l.count+(l.overlap?"（重なり要確認）":""):"—";
+  $("result"+i).textContent=l?l.name+" ｜ 平均 "+formatMean(meanLength([l])):"—";$("lineInfo"+i).textContent=l?"長さ "+l.actual.toFixed(2)+" "+unit+" / 交点 "+l.used+(l.used!==l.count?" (自動 "+l.count+")":"")+(l.overlap?" / 重なり":""):"";
  }
  $("measureWarning").textContent=rows.length?(rows.some(l=>l.unresolved)?"測定線と粒界の重なりあり。補正交点数を入力してください。":"自動交点は幾何学的集計です。三重点・接触・未トレース粒界を目視確認してください。"+(rows.reduce((n,l)=>n+l.used,0)<50?" 合計50交点未満。":"")):"";
 }
@@ -62,7 +139,7 @@ function drawMeasurement(c){
  if(!measureVisible||overlayPeekHidden||!source)return;
  c.save();c.globalAlpha=1;c.lineWidth=1.5/zoom;
  for(const l of getMeasurement()){
-  c.strokeStyle=l.vertical?"#42c5ff":"#ffdc48";c.setLineDash([7/zoom,4/zoom]);c.beginPath();
+  c.lineWidth=1.5/zoom;c.strokeStyle=l.vertical?"#42c5ff":"#ffdc48";c.setLineDash([7/zoom,4/zoom]);c.beginPath();
   if(l.vertical){c.moveTo(l.position,0);c.lineTo(l.position,l.length)}else{c.moveTo(0,l.position);c.lineTo(l.length,l.position)}c.stroke();
   c.setLineDash([]);c.fillStyle="#ff4040";c.strokeStyle="#ffffff";c.lineWidth=1/zoom;
   for(const q of l.hits){c.beginPath();c.arc(l.vertical?l.position:q,l.vertical?q:l.position,3/zoom,0,Math.PI*2);c.fill();c.stroke()}
@@ -74,10 +151,17 @@ function calibrationChanged(c){setCalibration(c);updateMeasurement();autosave();
 $("applyCal").onclick=()=>{const x=Number($("calX").value),y=Number($("calY").value);if(!validCalibration({x,y})){status("校正値はX・Yとも正の数を入力してください");return}calibrationChanged({x,y,label:"手動入力"})};
 $("presetCal").onclick=()=>{calibrationChanged({x:DEFAULT_CALIBRATION,y:DEFAULT_CALIBRATION,label:"5×参照プリセット（撮影条件の一致要確認）"});status("参照校正値を適用しました。同じ撮影条件・出力倍率か確認してください")};
 $("clearCal").onclick=()=>calibrationChanged(null);
+$("autoCal").onclick=()=>{if(validCalibration(autoCalibration))calibrationChanged(autoCalibration)};
+function stopScalePick(){scalePicking=false;scalePoints=[];canvas.style.cursor=tool==="pan"?"grab":tool==="select"?"default":"crosshair"}
+$("scalePick").onclick=()=>{if(!source||loading)return;cancel();scalePicking=true;scalePoints=[];canvas.style.cursor="crosshair";controls();status("スケールバー両端を左クリックしてください。中ボタン・ホイールで移動・拡大可能")};
+$("scaleCancel").onclick=()=>{stopScalePick();controls()};
+$("scaleApply").onclick=()=>{if(!source||loading||scalePoints.length!==2)return;const length=Number($("scaleLength").value)*($("scaleUnit").value==="mm"?1000:1),pixels=dist(scalePoints[0],scalePoints[1]);if(!Number.isFinite(length)||length<=0||pixels<1){status("実長は正の値、2点の距離は1 px以上にしてください");return}const value=length/pixels;stopScalePick();calibrationChanged({x:value,y:value,label:"スケールバー2点校正（正方画素）"});status("スケールバー校正を適用しました")};
+function drawScalePick(c){if(!scalePicking||!scalePoints.length)return;c.save();c.globalAlpha=1;c.lineWidth=2/zoom;c.strokeStyle="#00ffb3";c.fillStyle="#00ffb3";if(scalePoints.length===2){c.beginPath();c.moveTo(scalePoints[0].x,scalePoints[0].y);c.lineTo(scalePoints[1].x,scalePoints[1].y);c.stroke()}for(const p of scalePoints){c.beginPath();c.arc(p.x,p.y,4/zoom,0,Math.PI*2);c.fill()}c.restore()}
+
 $("showMeasure").onchange=()=>{measureVisible=$("showMeasure").checked;draw();autosave()};
 $("resetCounts").onclick=()=>{resetCorrections();updateMeasurement();autosave();draw()};
 for(let i=0;i<6;i++)$("count"+i).onchange=()=>{const s=$("count"+i).value.trim(),n=Number(s);if(s!==""&&(!Number.isFinite(n)||n<0)){status("補正交点数は0以上の数を入力してください");updateMeasurement();return}measureOverrides[i]=s===""?null:n;updateMeasurement();autosave()};
-$("measureCsv").onclick=()=>{if(!source||loading)return;const rows=measurementRows(),unit=calibration?"um":"px",csv=[["line","length_px","length_"+unit,"auto_count","corrected_count","overlap","cal_x_um_per_px","cal_y_um_per_px","calibration_source"],...rows.map(l=>[l.name,l.length,l.actual,l.count,l.used,l.overlap,calibration?.x??"",calibration?.y??"",calibration?.label??"uncalibrated"]),...[[ "horizontal",rows.slice(0,3)],["vertical",rows.slice(3)],["total",rows]].map(([name,r])=>[name+"_mean_"+unit,"",meanLength(r)??"","","","","","",""])].map(r=>r.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(",")).join("\r\n");download(new Blob(["\ufeff"+csv],{type:"text/csv;charset=utf-8"}),".intercepts.csv")};
+$("measureCsv").onclick=()=>{if(!source||loading)return;const rows=measurementRows(),unit=calibration?"um":"px",csv=[["line","length_px","length_"+unit,"auto_count","corrected_count","overlap","cal_x_um_per_px","cal_y_um_per_px","calibration_source","mean_intercept_"+unit],...rows.map(l=>[l.name,l.length,l.actual,l.count,l.used,l.overlap,calibration?.x??"",calibration?.y??"",calibration?.label??"uncalibrated",meanLength([l])??""]),...[[ "horizontal",rows.slice(0,3)],["vertical",rows.slice(3)],["total",rows]].map(([name,r])=>[name,"",r.reduce((n,l)=>n+l.actual,0),"",r.reduce((n,l)=>n+l.used,0),"",calibration?.x??"",calibration?.y??"",calibration?.label??"uncalibrated",meanLength(r)??""])].map(r=>r.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(",")).join("\r\n");download(new Blob(["\ufeff"+csv],{type:"text/csv;charset=utf-8"}),".intercepts.csv")};
 
 const style=()=>({color:$("color").value,width:clamp(Number($("width").value)||1,1,100),opacity:clamp(Number($("strokeAlpha").value)/100,0,1)});
 const point=e=>{const r=canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top}};
@@ -88,13 +172,13 @@ function strokeOpacity(s){return Number.isFinite(s.opacity)?clamp(s.opacity,0,1)
 function path(c,s){if(!s.points.length)return;const originalAlpha=c.globalAlpha;c.globalAlpha=originalAlpha*strokeOpacity(s);c.strokeStyle=s.color;c.fillStyle=s.color;c.lineWidth=s.width;c.lineCap="round";c.lineJoin="round";c.beginPath();c.moveTo(s.points[0].x,s.points[0].y);for(const p of s.points.slice(1))c.lineTo(p.x,p.y);if(s.points.length===1){c.arc(s.points[0].x,s.points[0].y,s.width/2,0,Math.PI*2);c.fill()}else c.stroke();c.globalAlpha=originalAlpha}
 function clearDetail(){clearTimeout(detailTimer);detailAbort?.abort();detailAbort=null;detail=null;detailKey=""}
 function requestDetail(){
- if((!ets&&(!bmpFile||!bmpHeader))||!source||!preview||zoom<=Math.min(preview.width/source.width,preview.height/source.height)*1.15){if(detailKey)clearDetail();return}
+ if((!ets&&(!bmpFile||!bmpHeader)&&(!tiffFile||!tiffHeader))||!source||!preview||zoom<=Math.min(preview.width/source.width,preview.height/source.height)*1.15){if(detailKey)clearDetail();return}
  const x=clamp(Math.floor(-ox/zoom),0,source.width),y=clamp(Math.floor(-oy/zoom),0,source.height);
  const right=clamp(Math.ceil((cssW-ox)/zoom),0,source.width),bottom=clamp(Math.ceil((cssH-oy)/zoom),0,source.height);
  const w=right-x,h=bottom-y;if(w<1||h<1)return;
  const key=[source.fingerprint,x,y,w,h].join(":");if(key===detailKey)return;
- clearDetail();detailKey=key;const controller=new AbortController();detailAbort=controller;const f=bmpFile,header=bmpHeader,activeEts=ets;
- detailTimer=setTimeout(async()=>{try{const r=activeEts?await decodeEtsRegion(activeEts,{x,y,width:w,height:h},1600,1600,controller.signal):await decodeBmpRegion(f,header,{x,y,width:w,height:h},1600,1600,controller.signal);
+ clearDetail();detailKey=key;const controller=new AbortController();detailAbort=controller;const f=bmpFile,header=bmpHeader,activeEts=ets,tf=tiffFile,th=tiffHeader;
+ detailTimer=setTimeout(async()=>{try{const r=activeEts?await decodeEtsRegion(activeEts,{x,y,width:w,height:h},1600,1600,controller.signal):tf?await decodeTiffRegion(tf,th,{x,y,width:w,height:h},1600,1600,controller.signal):await decodeBmpRegion(f,header,{x,y,width:w,height:h},1600,1600,controller.signal);
  if(!r||controller.signal.aborted||detailKey!==key)return;let c=r.canvas;if(!c){c=document.createElement("canvas");c.width=r.imageData.width;c.height=r.imageData.height;c.getContext("2d").putImageData(r.imageData,0,0)}detail={...r,canvas:c};draw()
  }catch(e){if(e.name!=="AbortError"&&detailKey===key)status("詳細表示失敗: "+e.message)}},120)
 }
@@ -119,7 +203,7 @@ function updateSuggestions(){
 }
 function applyQualityInput(){clearTimeout(qualityTimer);setQuality(readQuality());storePreferences();draw();updateSuggestions();autosave()}
 function scheduleQuality(){updateQualityLabels();clearTimeout(qualityTimer);qualityTimer=setTimeout(applyQualityInput,120)}
-function render(){frame=0;ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,cssW,cssH);if(!source||!preview)return;ctx.save();ctx.translate(ox,oy);ctx.scale(zoom,zoom);ctx.beginPath();ctx.rect(0,0,source.width,source.height);ctx.clip();ctx.globalAlpha=+$("opacity").value/100;ctx.imageSmoothingEnabled=zoom<1;ctx.drawImage(adjustedImage(preview),0,0,source.width,source.height);if(detail){ctx.clearRect(detail.x,detail.y,detail.width,detail.height);ctx.drawImage(adjustedImage(detail.canvas),detail.x,detail.y,detail.width,detail.height);}ctx.globalAlpha=+$("alpha").value/100;if($("show").checked&&!overlayPeekHidden){for(const s of strokes)path(ctx,s);if(tool==="select"&&strokes[selectedStroke])drawSelection(ctx,strokes[selectedStroke]);if(draft){path(ctx,draft);if(tool==="poly"&&cursor){ctx.setLineDash([5/zoom,4/zoom]);path(ctx,{...draft,points:[draft.points.at(-1),snap(world(cursor))]});ctx.setLineDash([])}}}drawMeasurement(ctx);ctx.restore();$("info").textContent=source.width.toLocaleString()+" × "+source.height.toLocaleString()+" px ｜ "+Math.round(zoom*100)+"% ｜ "+strokes.length+" 本"+(overlayPeekHidden?" ｜ 粒界一時非表示（H）":"")+(detail?(ets?" ｜ ETS L"+detail.level:" ｜ BMP詳細表示"):"");requestDetail()}
+function render(){frame=0;ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,cssW,cssH);if(!source||!preview)return;ctx.save();ctx.translate(ox,oy);ctx.scale(zoom,zoom);ctx.beginPath();ctx.rect(0,0,source.width,source.height);ctx.clip();ctx.globalAlpha=+$("opacity").value/100;ctx.imageSmoothingEnabled=zoom<1;ctx.drawImage(adjustedImage(preview),0,0,source.width,source.height);if(detail){ctx.clearRect(detail.x,detail.y,detail.width,detail.height);ctx.drawImage(adjustedImage(detail.canvas),detail.x,detail.y,detail.width,detail.height);}ctx.globalAlpha=+$("alpha").value/100;if($("show").checked&&!overlayPeekHidden){for(const s of strokes)path(ctx,s);if(tool==="select"&&strokes[selectedStroke])drawSelection(ctx,strokes[selectedStroke]);if(draft){path(ctx,draft);if(tool==="poly"&&cursor){ctx.setLineDash([5/zoom,4/zoom]);path(ctx,{...draft,points:[draft.points.at(-1),snap(world(cursor))]});ctx.setLineDash([])}}}drawMeasurement(ctx);drawScalePick(ctx);ctx.restore();$("info").textContent=source.width.toLocaleString()+" × "+source.height.toLocaleString()+" px ｜ "+Math.round(zoom*100)+"% ｜ "+strokes.length+" 本"+(overlayPeekHidden?" ｜ 粒界一時非表示（H）":"")+(detail?(ets?" ｜ ETS L"+detail.level:tiffFile?" ｜ TIFF詳細表示":" ｜ BMP詳細表示"):"");requestDetail()}
 function draw(){if(!frame)frame=requestAnimationFrame(render)}
 function controls(){updateActiveToolLabel();if(loading){overlayPeekHidden=false;selectedStroke=-1;}updateStrokeEditControls();for(const id of ["image","vsiFolder","etsFile","project"])$(id).disabled=loading;$("vsiChoice").disabled=loading||!vsiChoices.length;$("openVsi").disabled=loading||!vsiChoices.length||$("vsiChoice").value==="";for(const id of ["save","svg","png","mask","fit","actual"])$(id).disabled=!source||loading;$("undo").disabled=!undo.length||loading;$("redo").disabled=!redo.length||loading;$("finish").disabled=!draft||tool!=="poly"||loading;updateMeasurement();draw()}
 function fit(){if(!source)return;zoom=Math.min(cssW/source.width,cssH/source.height)*.96;ox=(cssW-source.width*zoom)/2;oy=(cssH-source.height*zoom)/2;draw()}
@@ -169,7 +253,7 @@ function applyWorkspace(p,{automatic=false}={}){
 function resetSaveState(){++saveRevision;saveStatus("新規作業：未保存")}
 function change(next){selectedStroke=-1;undo.push(strokes);if(undo.length>80)undo.shift();strokes=next;resetCorrections();redo=[];autosave();controls()}
 function finish(){if(draft?.points.length>1){const s=draft;draft=null;change([...strokes,s])}else{draft=null;controls()}}
-function cancel(){draft=null;drag=null;selectedStroke=-1;controls()}
+function cancel(){stopScalePick();draft=null;drag=null;selectedStroke=-1;controls()}
 function updateActiveToolLabel(){$("activeToolLabel").textContent="ツール："+({free:"ペン",poly:"折れ線",line:"直線",erase:"線を削除",pan:"移動",select:"線を選択"}[tool]||tool)}
 function setTool(t,persist=true){cancel();tool=t;if(t==="select")$("editWidth").value=String(style().width);for(const b of document.querySelectorAll("[data-tool]"))b.classList.toggle("active",b.dataset.tool===t);canvas.style.cursor=t==="pan"?"grab":t==="select"?"default":"crosshair";controls();if(persist){storePreferences();autosave()}}
 function back(){cancel();if(undo.length){redo.push(strokes);strokes=undo.pop();resetCorrections();autosave();controls()}}
@@ -213,10 +297,10 @@ function applyExistingWidth(all){
  status((all?"全 "+next.length+" 本":"選択した線")+"の太さを "+raw+" px に変更しました");
 }
 function erase(p){for(let i=strokes.length-1;i>=0;i--){const s=strokes[i];for(let j=0;j<s.points.length;j++){if(segmentDistance(p,s.points[j],s.points[Math.max(0,j-1)])<=8/zoom+s.width/2){change(strokes.filter((_,k)=>k!==i));return}}}}
-canvas.addEventListener("pointerdown",e=>{if(!source||loading||drag||![0,1].includes(e.button))return;e.preventDefault();const p=point(e);cursor=p;if(e.button===1||tool==="pan"){drag={id:e.pointerId,kind:"pan",p,ox,oy};canvas.setPointerCapture(e.pointerId);return}if(!inside(p)){if(tool==="select"){selectedStroke=-1;controls()}return}const q=world(p);if(tool==="select"){selectStroke(q);return}if(tool==="erase"){erase(q);return}if(tool==="poly"){if(e.detail>1)return;if(!draft)draft={...style(),points:[snap(q)]};else draft.points.push(snap(q));controls();return}draft={...style(),points:[snap(q)]};drag={id:e.pointerId,kind:tool};canvas.setPointerCapture(e.pointerId);draw()});
+canvas.addEventListener("pointerdown",e=>{if(!source||loading||drag||![0,1].includes(e.button))return;e.preventDefault();const p=point(e);cursor=p;if(e.button===1||(tool==="pan"&&!scalePicking)){drag={id:e.pointerId,kind:"pan",p,ox,oy};canvas.setPointerCapture(e.pointerId);return}if(!inside(p)){if(tool==="select"){selectedStroke=-1;controls()}return}const q=world(p);if(scalePicking){if(scalePoints.length===2)scalePoints=[];scalePoints.push(q);controls();return}if(tool==="select"){selectStroke(q);return}if(tool==="erase"){erase(q);return}if(tool==="poly"){if(e.detail>1)return;if(!draft)draft={...style(),points:[snap(q)]};else draft.points.push(snap(q));controls();return}draft={...style(),points:[snap(q)]};drag={id:e.pointerId,kind:tool};canvas.setPointerCapture(e.pointerId);draw()});
 canvas.addEventListener("pointermove",e=>{if(!source||loading)return;const p=point(e);cursor=p;if(drag&&drag.id===e.pointerId){if(drag.kind==="pan"){ox=drag.ox+p.x-drag.p.x;oy=drag.oy+p.y-drag.p.y}else if(draft){const q=world(p);if(drag.kind==="line")draft.points=[draft.points[0],snap(q)];else if(dist(q,draft.points.at(-1))>=Math.max(.25,.7/zoom))draft.points.push(q)}}draw()});
 canvas.addEventListener("pointerup",e=>{if(!drag||drag.id!==e.pointerId)return;const kind=drag.kind;drag=null;if(kind==="pan")autosave();if(kind!=="pan"&&draft){const q=snap(world(point(e)));if(kind==="line")draft.points=[draft.points[0],q];else if(dist(q,draft.points.at(-1))>0)draft.points.push(q);finish()}draw()});
-canvas.addEventListener("pointercancel",cancel);canvas.addEventListener("dblclick",e=>{if(tool==="poly"){e.preventDefault();finish()}});canvas.addEventListener("auxclick",e=>e.preventDefault());canvas.addEventListener("contextmenu",e=>{e.preventDefault();if(source&&!loading&&!drag&&tool==="poly"&&draft?.points.length>1)finish()});
+canvas.addEventListener("pointercancel",cancel);canvas.addEventListener("dblclick",e=>{if(tool==="poly"&&!scalePicking){e.preventDefault();finish()}});canvas.addEventListener("auxclick",e=>e.preventDefault());canvas.addEventListener("contextmenu",e=>{e.preventDefault();if(source&&!loading&&!drag&&tool==="poly"&&!scalePicking&&draft?.points.length>1)finish()});
 canvas.addEventListener("wheel",e=>{if(!source||loading)return;e.preventDefault();const p=point(e),next=clamp(zoom*Math.exp(-e.deltaY*.0015),Math.min(.01,zoom),32),ratio=next/zoom;ox=p.x-(p.x-ox)*ratio;oy=p.y-(p.y-oy)*ratio;zoom=next;draw();autosave()},{passive:false});
 for(const b of document.querySelectorAll("[data-tool]"))b.onclick=()=>setTool(b.dataset.tool);
 $("applyWidthSelected").onclick=()=>applyExistingWidth(false);$("applyWidthAll").onclick=()=>applyExistingWidth(true);
@@ -259,7 +343,7 @@ window.addEventListener("keydown",e=>{
  if(e.altKey)return;
  if(k==="h"){if(source){e.preventDefault();setOverlayPeekHidden(true)}return}
  if(k==="escape")cancel();
- if(k==="enter"&&tool==="poly"){e.preventDefault();finish()}
+ if(k==="enter"&&tool==="poly"&&!scalePicking){e.preventDefault();finish()}
  const t={b:"free",p:"poly",l:"line",e:"erase",m:"pan",s:"select"}[k];if(t)setTool(t)
 });
 window.addEventListener("keyup",e=>{if(e.key.toLowerCase()==="h")setOverlayPeekHidden(false)});
@@ -267,7 +351,7 @@ window.addEventListener("blur",()=>setOverlayPeekHidden(false));
 document.addEventListener("visibilitychange",()=>{if(document.hidden){setOverlayPeekHidden(false);clearTimeout(qualityTimer);setQuality(readQuality());storePreferences();if(source&&!loading)void flush()}});
 
 function validate(p){if(p?.format!=="graintracer-manual"||p.formatVersion!==1||!Array.isArray(p.strokes))throw Error("未対応のJSON形式です");if(!source||p.source?.fingerprint!==source.fingerprint||p.source.width!==source.width||p.source.height!==source.height)throw Error("先に同じ元画像を開いてください");return p.strokes.map(s=>{if(!/^#[0-9a-f]{6}$/i.test(s.color)||!Number.isFinite(s.width)||s.width<1||s.width>100||!Array.isArray(s.points)||s.points.length<2||s.points.some(q=>!Number.isFinite(q.x)||!Number.isFinite(q.y)||q.x<0||q.y<0||q.x>source.width||q.y>source.height))throw Error("不正な描画データ");return {color:s.color,width:s.width,opacity:strokeOpacity(s),points:s.points.map(q=>({x:q.x,y:q.y}))}})}
-$("image").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f||loading)return;loading=true;controls();const token=++generation;try{await flush();cancel();status("画像読み込み中…");let h,pc=document.createElement("canvas");if(/\.bmp$/i.test(f.name)||f.type==="image/bmp"){h=await parseBmpHeader(f);const p=await decodeBmpPreview(f,h,{maxWidth:2400,maxHeight:2400,onProgress:n=>status("BMP読み込み "+Math.round(n*100)+"%")});pc.width=p.width;pc.height=p.height;pc.getContext("2d").putImageData(p.imageData,0,0)}else{const im=await createImageBitmap(f);try{h={width:im.width,height:im.height,bitDepth:0};const p=computePreviewSize(h.width,h.height,2400,2400);pc.width=p.width;pc.height=p.height;pc.getContext("2d").drawImage(im,0,0,p.width,p.height)}finally{im.close()}}const fingerprint=await fingerprintSource(f,h);if(token!==generation)return;clearDetail();closeEts(ets);ets=null;bmpFile=h.rowStride?f:null;bmpHeader=h.rowStride?h:null;source={name:f.name,size:f.size,width:h.width,height:h.height,bitDepth:h.bitDepth,fingerprint};preview=pc;strokes=[];undo=[];redo=[];resetMeasurement();selectedStroke=-1;resetSaveState();$("empty").hidden=true;fit();let restored=false;try{const p=await loadAutosave(fingerprint);if(p){strokes=validate(p);applyWorkspace(p,{automatic:true});restored=true;saveStatus("自動保存から復元"+(p.savedAt?" "+new Date(p.savedAt).toLocaleString("ja-JP"):""))}}catch(e){status("自動保存読込失敗: "+e.message)}updateSuggestions();status((restored?"自動保存から復元: ":"読込完了: ")+f.name+"（表示解像度 "+pc.width+"×"+pc.height+"）")}catch(err){status("読込失敗: "+err.message)}finally{loading=false;controls()}};
+$("image").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f||loading)return;loading=true;controls();const token=++generation;try{await flush();cancel();status("画像読み込み中…");let h,pc=document.createElement("canvas"),isTiff=/\.tiff?$/i.test(f.name)||f.type==="image/tiff";if(isTiff){h=await parseTiff(f);const p=await decodeTiffRegion(f,h,{x:0,y:0,width:h.width,height:h.height},2400,2400,undefined,n=>status("TIFF読み込み "+Math.round(n*100)+"%"));pc.width=p.imageData.width;pc.height=p.imageData.height;pc.getContext("2d").putImageData(p.imageData,0,0)}else if(/\.bmp$/i.test(f.name)||f.type==="image/bmp"){h=await parseBmpHeader(f);const p=await decodeBmpPreview(f,h,{maxWidth:2400,maxHeight:2400,onProgress:n=>status("BMP読み込み "+Math.round(n*100)+"%")});pc.width=p.width;pc.height=p.height;pc.getContext("2d").putImageData(p.imageData,0,0)}else{const im=await createImageBitmap(f);try{h={width:im.width,height:im.height,bitDepth:0};const p=computePreviewSize(h.width,h.height,2400,2400);pc.width=p.width;pc.height=p.height;pc.getContext("2d").drawImage(im,0,0,p.width,p.height)}finally{im.close()}}const fingerprint=await fingerprintSource(f,h);if(token!==generation)return;clearDetail();closeEts(ets);ets=null;tiffFile=isTiff?f:null;tiffHeader=isTiff?h:null;autoCalibration=h.autoCalibration??null;bmpFile=h.rowStride?f:null;bmpHeader=h.rowStride?h:null;source={name:f.name,size:f.size,width:h.width,height:h.height,bitDepth:h.bitDepth,fingerprint};preview=pc;strokes=[];undo=[];redo=[];resetMeasurement();selectedStroke=-1;resetSaveState();$("empty").hidden=true;fit();let restored=false;try{const p=await loadAutosave(fingerprint);if(p){strokes=validate(p);applyWorkspace(p,{automatic:true});restored=true;saveStatus("自動保存から復元"+(p.savedAt?" "+new Date(p.savedAt).toLocaleString("ja-JP"):""))}}catch(e){status("自動保存読込失敗: "+e.message)}updateSuggestions();status((restored?"自動保存から復元: ":"読込完了: ")+f.name+"（表示解像度 "+pc.width+"×"+pc.height+"） ｜ "+(calibration?"校正: "+calibration.label:"校正未取得"))}catch(err){status("読込失敗: "+err.message)}finally{loading=false;controls()}};
 async function openVsi(choice){
  if(!choice||loading)return;loading=true;controls();let candidate=null;try{
   await flush();cancel();status("VSI/ETSヘッダーを解析中…");
@@ -277,11 +361,11 @@ async function openVsi(choice){
   if(!p)throw Error("ETSプレビューを作成できません");
   const ef=await fingerprintSource(choice.file,candidate),vf=choice.vsi?await fingerprintSource(choice.vsi,candidate):"standalone";
   const fingerprint="ets:"+ef+":"+vf;
-  clearDetail();closeEts(ets);ets=candidate;candidate=null;bmpFile=null;bmpHeader=null;
+  clearDetail();closeEts(ets);ets=candidate;candidate=null;bmpFile=null;bmpHeader=null;tiffFile=null;tiffHeader=null;autoCalibration=ets.sizeSource!=="tile-grid"&&(!meta.width||meta.width===ets.width)&&(!meta.height||meta.height===ets.height)&&validCalibration(meta.calibration)?meta.calibration:null;
   source={name:choice.vsi?choice.vsi.name.replace(/\.vsi$/i,"")+"_stack"+choice.stack+"_"+choice.file.name:choice.file.name,size:choice.file.size,width:ets.width,height:ets.height,bitDepth:ets.bitDepth,fingerprint,format:"vsi-ets",sizeSource:ets.sizeSource,originKnown:ets.originKnown,stack:choice.stack};
   preview=p.canvas;strokes=[];undo=[];redo=[];resetMeasurement();selectedStroke=-1;resetSaveState();$("empty").hidden=true;fit();
   let restored=false;try{const saved=await loadAutosave(fingerprint);if(saved){strokes=validate(saved);applyWorkspace(saved,{automatic:true});restored=true;saveStatus("自動保存から復元"+(saved.savedAt?" "+new Date(saved.savedAt).toLocaleString("ja-JP"):""))}}catch(e){status("自動保存読込失敗: "+e.message)}
-  updateSuggestions();status((restored?"自動保存から復元: ":"ETS読込完了: ")+choice.label+" ｜ "+["非圧縮","","JPEG","JPEG 2000"][ets.compression]+" ｜ "+(ets.sizeSource==="tile-grid"?"寸法はタイル範囲（推定）":"画像寸法取得済み")+(ets.originKnown?"":"・原点未検証")+" ｜ 校正未取得");
+  updateSuggestions();status((restored?"自動保存から復元: ":"ETS読込完了: ")+choice.label+" ｜ "+["非圧縮","","JPEG","JPEG 2000"][ets.compression]+" ｜ "+(ets.sizeSource==="tile-grid"?"寸法はタイル範囲（推定）":"画像寸法取得済み")+(ets.originKnown?"":"・原点未検証")+" ｜ "+(calibration?"校正: "+calibration.label:"校正未取得"));
  }catch(e){closeEts(candidate);status("VSI読込失敗: "+e.message)}finally{loading=false;controls()}
 }
 function setVsiChoices(choices,summary){
