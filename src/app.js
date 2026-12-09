@@ -225,7 +225,7 @@ function interceptCsvRows(rows,cal,extraGap,jpg){
   const count=r.reduce((n,l)=>n+l.used,0),length=r.reduce((n,l)=>n+l.actual,0),mean=meanLength(r);
   return [name,length,count,mean,cal?macroMIntercept(mean):null,r.reduce((n,l)=>n+l.length,0),r.reduce((n,l)=>n+l.count,0),r.some(l=>l.overlap)?"あり":"なし",cal?.x,cal?.y,cal?.label??"未校正",extraGap,r.reduce((n,l)=>n+l.merged,0),"線幅による描画領域の統合","切片法",jpg.width,jpg.height];
  }
- return [headers,...rows.map(l=>row((l.vertical?"縦":"横")+"測定線"+l.name.slice(1),[l])),row("横方向平均",rows.slice(0,3)),row("縦方向平均",rows.slice(3)),row("全体平均",rows)];
+ return [headers,...rows.map(l=>row(l.name,[l])),row("横方向平均",rows.slice(0,3)),row("縦方向平均",rows.slice(3)),row("全体平均",rows)];
 }
 function planCsvRows(src,marks,cal,meta,jpg){
  const m=planMetrics(src.width,src.height,marks,cal),unit=cal?"µm":"px";
