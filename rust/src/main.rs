@@ -28,13 +28,18 @@ impl Project {
     fn in_bounds(&self,p:Point)->bool{p.x.is_finite()&&p.y.is_finite()&&p.x>=0.&&p.y>=0.&&p.x<=f64::from(self.width)&&p.y<=f64::from(self.height)}
 }
 enum Message{ Open(String,Vec<u8>,bool), Notice(String), Plan(u64,Result<Vec<Mark>,String>),
-    #[cfg(not(target_arch="wasm32"))] Bmp(String,String,graintracer_rust::native_image::BmpSource,DynamicImage)
+    #[cfg(not(target_arch="wasm32"))] Bmp(String,String,graintracer_rust::native_image::BmpSource,DynamicImage),
+    #[cfg(not(target_arch="wasm32"))] VsiChoices(Vec<graintracer_rust::native_vsi::Choice>),
+    #[cfg(not(target_arch="wasm32"))] Vsi(String,String,graintracer_rust::native_vsi::EtsSource,DynamicImage)
 }
 #[derive(Clone,Copy,PartialEq)]enum Tool{Free,Polyline,Line,Erase,Pan,Select,Inside,Edge,RemoveMark,Scale}
 #[derive(Clone,Copy,PartialEq)]enum Tab{File,Draw,Edit,Display,Quality,Scale,Intercept,Plan}
 struct App{
     p:Option<Project>, image:Option<DynamicImage>, texture:Option<TextureHandle>,
     #[cfg(not(target_arch="wasm32"))] bmp:Option<graintracer_rust::native_image::BmpSource>,
+    #[cfg(not(target_arch="wasm32"))] ets:Option<graintracer_rust::native_vsi::EtsSource>,
+    #[cfg(not(target_arch="wasm32"))] vsi_choices:Vec<graintracer_rust::native_vsi::Choice>,
+    #[cfg(not(target_arch="wasm32"))] vsi_choice:usize,
     tx:Sender<Message>,rx:Receiver<Message>, tab:Tab,tool:Tool,
     zoom:f32, offset:Vec2, fit:bool, draft:Vec<Point>, undo:Vec<(Project,Vec<Point>)>,redo:Vec<(Project,Vec<Point>)>,
     width:f64,color:Color32,opacity:f64,show_strokes:bool,show_intercepts:bool,show_marks:bool,
@@ -55,15 +60,18 @@ fn distance(p:Point,a:Point,b:Point)->f64{
 impl App{
     fn new()->Self{
         let(tx,rx)=mpsc::channel();
-        Self{p:None,image:None,texture:None,#[cfg(not(target_arch="wasm32"))]bmp:None,tx,rx,tab:Tab::File,tool:Tool::Free,zoom:1.,offset:Vec2::ZERO,fit:true,draft:vec![],undo:vec![],redo:vec![],width:3.,color:Color32::from_rgb(255,48,48),opacity:1.,show_strokes:true,show_intercepts:false,show_marks:false,cal:[1.,1.],scale_length:100.,brightness:0,contrast:0,saturation:0,sharpness:0,rows:vec![],status:"準備完了：画像ファイルを選択してください".into(),selected:None,edit_width:3.,snap:true,image_alpha:1.,overlay_alpha:1.,collapsed:false,revision:0,plan_busy:false,plan_verified:false,scale_mm:false}
+        Self{p:None,image:None,texture:None,#[cfg(not(target_arch="wasm32"))]bmp:None,#[cfg(not(target_arch="wasm32"))]ets:None,#[cfg(not(target_arch="wasm32"))]vsi_choices:vec![],#[cfg(not(target_arch="wasm32"))]vsi_choice:0,tx,rx,tab:Tab::File,tool:Tool::Free,zoom:1.,offset:Vec2::ZERO,fit:true,draft:vec![],undo:vec![],redo:vec![],width:3.,color:Color32::from_rgb(255,48,48),opacity:1.,show_strokes:true,show_intercepts:false,show_marks:false,cal:[1.,1.],scale_length:100.,brightness:0,contrast:0,saturation:0,sharpness:0,rows:vec![],status:"準備完了：画像ファイルを選択してください".into(),selected:None,edit_width:3.,snap:true,image_alpha:1.,overlay_alpha:1.,collapsed:false,revision:0,plan_busy:false,plan_verified:false,scale_mm:false}
     }
     fn open(&self,ctx:&egui::Context,json:bool){
         let tx=self.tx.clone();let ctx=ctx.clone();
         #[cfg(not(target_arch="wasm32"))]
         std::thread::spawn(move||{
-            let d=if json{rfd::FileDialog::new().add_filter("JSON",&["json"])}else{rfd::FileDialog::new().add_filter("Image",&["bmp","png","jpg","jpeg","tif","tiff","webp"])};
+            let d=if json{rfd::FileDialog::new().add_filter("JSON",&["json"])}else{rfd::FileDialog::new().add_filter("Image",&["bmp","png","jpg","jpeg","tif","tiff","webp","vsi","ets"])};
             if let Some(path)=d.pick_file(){
                 let name=path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                if !json&&path.extension().is_some_and(|e|matches!(e.to_string_lossy().to_lowercase().as_str(),"vsi"|"ets")){
+                    let result=graintracer_rust::native_vsi::discover(&path).map(Message::VsiChoices).unwrap_or_else(Message::Notice);let _=tx.send(result);ctx.request_repaint();return;
+                }
                 if !json&&path.extension().is_some_and(|e|e.to_string_lossy().eq_ignore_ascii_case("bmp")){
                     let result=(||->Result<Message,String>{
                         use std::io::Read;
@@ -85,6 +93,34 @@ impl App{
             let d=if json{rfd::AsyncFileDialog::new().add_filter("JSON",&["json"])}else{rfd::AsyncFileDialog::new().add_filter("Image",&["bmp","png","jpg","jpeg","tif","tiff","webp"])};
             if let Some(file)=d.pick_file().await{let name=file.file_name();let b=file.read().await;
                 let _=tx.send(Message::Open(name,b,json));ctx.request_repaint();}
+        });
+    }
+    #[cfg(not(target_arch="wasm32"))]
+    fn open_vsi_folder(&self,ctx:&egui::Context){
+        let tx=self.tx.clone();let ctx=ctx.clone();std::thread::spawn(move||{
+            if let Some(path)=rfd::FileDialog::new().pick_folder(){
+                let result=graintracer_rust::native_vsi::discover(&path).map(Message::VsiChoices).unwrap_or_else(Message::Notice);
+                let _=tx.send(result);ctx.request_repaint();
+            }
+        });
+    }
+    #[cfg(not(target_arch="wasm32"))]
+    fn open_vsi_choice(&mut self,ctx:&egui::Context){
+        let Some(choice)=self.vsi_choices.get(self.vsi_choice).cloned()else{return;};
+        let tx=self.tx.clone();let ctx=ctx.clone();self.status="VSI / ETS 読み込み中…".into();
+        std::thread::spawn(move||{
+            let result=(||->Result<Message,String>{
+                use std::io::Read;
+                let source=graintracer_rust::native_vsi::EtsSource::open(&choice)?;
+                let preview=source.preview(2400)?;
+                let mut digest=Sha256::new();
+                for path in std::iter::once(&choice.ets).chain(choice.vsi.iter()){
+                    let mut f=std::fs::File::open(path).map_err(|e|e.to_string())?;
+                    let mut buf=vec![0u8;256*1024];loop{let n=f.read(&mut buf).map_err(|e|e.to_string())?;if n==0{break;}digest.update(&buf[..n]);}
+                }
+                let name=if let Some(vsi)=&choice.vsi{format!("{}_stack{}_{}",vsi.file_stem().unwrap_or_default().to_string_lossy(),choice.stack.unwrap_or(0),choice.ets.file_name().unwrap_or_default().to_string_lossy())}else{choice.ets.file_name().unwrap_or_default().to_string_lossy().into_owned()};
+                Ok(Message::Vsi(name,format!("{:x}",digest.finalize()),source,DynamicImage::ImageRgba8(preview)))
+            })();let _=tx.send(result.unwrap_or_else(Message::Notice));ctx.request_repaint();
         });
     }
     fn save(&self,ctx:&egui::Context,name:String,bytes:Vec<u8>){
@@ -119,15 +155,25 @@ impl App{
         self.p=Some(Project::new(name,format!("{:x}",Sha256::digest(&b)),w,h));
         self.image=Some(im);
         #[cfg(not(target_arch="wasm32"))]
-        {self.bmp=None;}
+        {self.bmp=None;self.ets=None;}
         self.cal=[1.,1.];self.undo.clear();self.redo.clear();self.draft.clear();self.rows.clear();self.selected=None;self.revision=self.revision.wrapping_add(1);self.plan_verified=false;self.fit=true;self.update_texture(ctx);self.recalc();Ok(())
     }
     #[cfg(not(target_arch="wasm32"))]
     fn load_bmp(&mut self,ctx:&egui::Context,name:String,hash:String,source:graintracer_rust::native_image::BmpSource,preview:DynamicImage){
         self.p=Some(Project::new(name,hash,source.header.width,source.header.height));
-        self.bmp=Some(source);self.image=Some(preview);self.cal=[1.,1.];self.undo.clear();self.redo.clear();self.draft.clear();
+        self.bmp=Some(source);self.ets=None;self.image=Some(preview);self.cal=[1.,1.];self.undo.clear();self.redo.clear();self.draft.clear();
         self.selected=None;self.revision=self.revision.wrapping_add(1);self.plan_verified=false;self.fit=true;self.update_texture(ctx);self.recalc();
         self.status="BMP読み込み完了（部分読み込み）".into();
+    }
+    #[cfg(not(target_arch="wasm32"))]
+    fn load_vsi(&mut self,ctx:&egui::Context,name:String,hash:String,source:graintracer_rust::native_vsi::EtsSource,preview:DynamicImage){
+        let mut p=Project::new(name,hash,source.width,source.height);
+        // Do not apply metadata calibration if source geometry is uncertain.
+        p.calibration=if source.origin_known&&!source.estimated_size{source.calibration}else{None};
+        self.cal=p.calibration.unwrap_or([1.,1.]);
+        self.status=format!("VSI / ETS 読み込み完了 ｜ {} ｜ {}",if source.estimated_size{"寸法推定・要確認"}else{"寸法取得済み"},if source.origin_known{"原点取得済み"}else{"原点未検証"});
+        self.p=Some(p);self.bmp=None;self.ets=Some(source);self.image=Some(preview);
+        self.undo.clear();self.redo.clear();self.draft.clear();self.selected=None;self.revision=self.revision.wrapping_add(1);self.plan_verified=false;self.fit=true;self.update_texture(ctx);self.recalc();
     }
     fn update_texture(&mut self,ctx:&egui::Context){
         if let Some(im)=&self.image{
@@ -208,7 +254,7 @@ impl App{
     fn annotated(&self,plan:bool)->Result<Vec<u8>,String>{
         let p=self.p.as_ref().ok_or("No image")?;
         #[cfg(not(target_arch="wasm32"))]
-        let mut im=if let Some(bmp)=&self.bmp{bmp.preview(4096)?}else{self.image.as_ref().ok_or("No image")?.thumbnail(4096,4096).to_rgba8()};
+        let mut im=if let Some(ets)=&self.ets{ets.preview(4096)?}else if let Some(bmp)=&self.bmp{bmp.preview(4096)?}else{self.image.as_ref().ok_or("No image")?.thumbnail(4096,4096).to_rgba8()};
         #[cfg(target_arch="wasm32")]
         let mut im=self.image.as_ref().ok_or("No image")?.thumbnail(4096,4096).to_rgba8();
         let(w,h)=im.dimensions();pixels::adjust(im.as_mut(),w,h,self.brightness as f64,self.contrast as f64,self.saturation as f64,self.sharpness as f64).map_err(str::to_owned)?;
@@ -263,6 +309,8 @@ impl eframe::App for App{
         while let Ok(m)=self.rx.try_recv(){match m{Message::Open(n,b,j)=>self.status=match self.load(ctx,n,b,j){Ok(())=>"読み込み完了".into(),Err(e)=>e},Message::Notice(s)=>self.status=s,
             #[cfg(not(target_arch="wasm32"))]
             Message::Bmp(name,hash,source,preview)=>self.load_bmp(ctx,name,hash,source,preview),
+            #[cfg(not(target_arch="wasm32"))] Message::VsiChoices(choices)=>{self.vsi_choices=choices;self.vsi_choice=0;self.open_vsi_choice(ctx);},
+            #[cfg(not(target_arch="wasm32"))] Message::Vsi(name,hash,source,preview)=>self.load_vsi(ctx,name,hash,source,preview),
             Message::Plan(rev,result)=>{self.plan_busy=false;if rev==self.revision{match result{Ok(m)=>{self.checkpoint();self.p.as_mut().unwrap().marks=m;self.status="求積法：暫定検出完了（目視確認してください）".into();},Err(e)=>self.status=e}}}}}
         if ctx.input(|i|i.modifiers.command&&i.key_pressed(egui::Key::Z)){self.history(false);}
         if ctx.input(|i|i.modifiers.command&&i.key_pressed(egui::Key::Y)){self.history(true);}
@@ -288,7 +336,10 @@ impl eframe::App for App{
             egui::ScrollArea::horizontal().id_salt("ribbon_controls").show(ui,|ui|{
             ui.set_min_height(48.0);
             match self.tab{
-                Tab::File=>{ui.horizontal(|ui|{if ui.button("画像を開く").clicked(){self.open(ctx,false);}if ui.button("作業を開く（JSON）").clicked(){self.open(ctx,true);}if ui.button("作業JSON保存").clicked(){self.export(ctx,"json",false);}ui.label("BMP / PNG / JPEG / TIFF / WebP");});ui.small("画像を開く・作業保存 ｜ VSI/ETSは未移植");},
+                Tab::File=>{ui.horizontal(|ui|{if ui.button("画像を開く").clicked(){self.open(ctx,false);}if ui.button("作業を開く（JSON）").clicked(){self.open(ctx,true);}if ui.button("作業JSON保存").clicked(){self.export(ctx,"json",false);}ui.label("BMP / PNG / JPEG / TIFF / WebP / VSI / ETS");});
+                    #[cfg(not(target_arch="wasm32"))]
+                    ui.horizontal(|ui|{if ui.button("VSIフォルダを開く").clicked(){self.open_vsi_folder(ctx);}if !self.vsi_choices.is_empty(){let label=self.vsi_choices.get(self.vsi_choice).map(|c|c.ets.display().to_string()).unwrap_or_default();egui::ComboBox::from_id_salt("vsi_choice").selected_text(label).show_ui(ui,|ui|{for(i,c)in self.vsi_choices.iter().enumerate(){ui.selectable_value(&mut self.vsi_choice,i,format!("stack{} / {}",c.stack.unwrap_or(0),c.ets.file_name().unwrap_or_default().to_string_lossy()));}});if ui.button("選択画像を開く／再試行").clicked(){self.open_vsi_choice(ctx);}}});
+                    ui.small("画像を開く・作業保存 ｜ VSIは関連するETSフォルダが必要");},
                 Tab::Draw=>{ui.horizontal(|ui|{for(t,n)in[(Tool::Free,"ペン"),(Tool::Polyline,"折れ線"),(Tool::Line,"直線"),(Tool::Erase,"線を削除"),(Tool::Pan,"移動")]{if ui.selectable_label(self.tool==t,n).clicked(){self.choose_tool(t);}}if ui.button("折れ線確定").clicked(){self.finish();}ui.separator();ui.label("色");ui.color_edit_button_srgba(&mut self.color);ui.label("新規線幅（原画像px）");ui.add(egui::DragValue::new(&mut self.width).range(1.0..=100.));ui.add(egui::Slider::new(&mut self.opacity,0.0..=1.).text("線の不透明度"));ui.checkbox(&mut self.snap,"端点吸着");});ui.small("描画ツール・新規線の設定");},
                 Tab::Edit=>{ui.horizontal(|ui|{
                     if ui.selectable_label(self.tool==Tool::Select,"線を選択").clicked(){self.choose_tool(Tool::Select);}
