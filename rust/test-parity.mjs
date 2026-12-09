@@ -1,0 +1,33 @@
+import {readFileSync} from "node:fs";
+import assert from "node:assert/strict";
+import init,* as rust from "./dist/pkg/graintracer_rust.js";
+await init({module_or_path:readFileSync(new URL("./dist/pkg/graintracer_rust_bg.wasm",import.meta.url))});
+const app=readFileSync(new URL("../src/app.js",import.meta.url),"utf8");
+const cut=(s,a,b)=>s.slice(s.indexOf(a),s.indexOf(b,s.indexOf(a)+a.length));
+const legacy=Function(cut(app,"function strokeInterval(","function physicalUnitFactor(")+cut(app,"function planComponents(","function newPlan(")+"\nreturn {measureIntersections,planComponents}")();
+const im=readFileSync(new URL("../src/imaging.js",import.meta.url),"utf8").replace(/^export .*$/gm,"");
+const img=Function(im+"\nreturn {adjustPixels,recommendColors}")();
+const s=(points,width=2)=>({points:points.map(([x,y])=>({x,y})),width,color:"#ff3030",opacity:1});
+const square=s([[20,20],[80,20],[80,80],[20,80],[20,20]]);
+let seed=20261209;
+const rand=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
+const fixtures=[[],[square],[s([[50,0],[50,100]]),s([[50,0],[50,100]])],[s([[0,0],[0,100]]),s([[0,25],[100,25]])],[s([[0,0],[100,100]]),s([[100,0],[0,100]])]];
+for(let i=0;i<20;i++)fixtures.push(Array.from({length:12},()=>s(Array.from({length:4},()=>[rand()*100,rand()*100]),1+rand()*8)));
+function approx(a,b){
+ if(typeof a==="number"){assert.ok(Math.abs(a-b)<=1e-8*Math.max(1,Math.abs(a)),`${a} != ${b}`)}
+ else if(Array.isArray(a)){assert.equal(a.length,b.length);a.forEach((v,i)=>approx(v,b[i]));}
+ else if(a&&typeof a==="object"){assert.deepEqual(Object.keys(a).sort(),Object.keys(b).sort());for(const k of Object.keys(a))approx(a[k],b[k]);}
+ else assert.equal(a,b);
+}
+for(const strokes of fixtures){
+ for(const gap of [0,3,10])approx(legacy.measureIntersections(strokes,100,100,gap),JSON.parse(rust.measure_intersections(JSON.stringify(strokes),100,100,gap)));
+ approx(legacy.planComponents(strokes,100,100),JSON.parse(rust.plan_components(JSON.stringify(strokes),100,100)));
+}
+for(const settings of [{brightness:0,contrast:0,saturation:0,sharpness:0},{brightness:10,contrast:25,saturation:-30,sharpness:75},{brightness:-50,contrast:-50,saturation:100,sharpness:100}]){
+ const a=Uint8ClampedArray.from({length:64*48*4},(_,i)=>i%4===3?255:Math.floor(rand()*256)),b=a.slice();
+ img.adjustPixels(a,64,48,settings);
+ rust.adjust_pixels(b,64,48,settings.brightness,settings.contrast,settings.saturation,settings.sharpness);
+ assert.deepEqual(a,b);
+ approx(img.recommendColors(a),JSON.parse(rust.recommend_colors(b)));
+}
+console.log("Legacy parity: "+fixtures.length+" trace fixtures, 3 tolerances, planimetry, 3 image adjustment fixtures passed.");
