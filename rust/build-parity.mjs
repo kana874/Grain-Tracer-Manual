@@ -67,6 +67,9 @@ replaceRange("function planMetrics(","function runRustPlan(",`function planMetri
  const inside=marks.filter(m=>m.kind==="inside").length,edge=marks.filter(m=>m.kind==="edge").length;
  return JSON.parse(rust.plan_metrics(width,height,inside,edge,cal?.x??1,cal?.y??1,!!cal))
 }`);
+replaceRange("async function digestHex(","async function fingerprintSource(",`async function digestHex(parts){
+ return rust.sha256_parts(...parts.map(p=>new Uint8Array(p)))
+}`);
 if(html.slice(0,html.indexOf('<script type="module">'))!==legacy.slice(0,legacy.indexOf(marker)))throw Error("Unexpected UI/template modification");
 mkdirSync(dist,{recursive:true});
 writeFileSync(resolve(dist,"index.html"),html);
