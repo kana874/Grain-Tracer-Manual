@@ -19,7 +19,7 @@ pub struct Mark { pub x: f64, pub y: f64, pub edge: bool }
 /// Port of src/app.js strokeInterval, in original-image coordinates.
 pub fn stroke_interval(x0:f64,d0:f64,x1:f64,d1:f64,r:f64,length:f64)->Option<(f64,f64)> {
     let eps=1e-9;
-    if d0.min(d1)>r+eps || d0.max(d1)<-r-eps { return None; }
+    if d0.min(d1)>r+eps || d0.max(d1)< -r-eps { return None; }
     let (mut low,mut high)=(f64::INFINITY,f64::NEG_INFINITY);
     let mut add=|lo:f64,hi:f64| { if lo<=hi+eps { low=low.min(lo); high=high.max(hi); } };
     for (x,d) in [(x0,d0),(x1,d1)] {
@@ -51,7 +51,7 @@ pub fn intercepts(strokes:&[Stroke],width:u32,height:u32,tolerance:f64)->Vec<Int
             let r=if s.width.is_finite()&&s.width>0.0{s.width/2.0}else{0.0};
             for p in s.points.windows(2) {
                 let (a,da)=coords(p[0]); let (b,db)=coords(p[1]);
-                if da.min(db)>r+eps||da.max(db)<-r-eps {continue;}
+                if da.min(db)>r+eps||da.max(db)< -r-eps {continue;}
                 let both=da.abs()<=eps&&db.abs()<=eps;
                 if both&&(a-b).abs()>eps {overlap=true;}
                 let mut hit=None;
