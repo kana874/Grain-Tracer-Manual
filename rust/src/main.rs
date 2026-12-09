@@ -33,7 +33,78 @@ enum Message{ Open(String,Vec<u8>,bool), Notice(String), Plan(u64,Result<Vec<Mar
     #[cfg(not(target_arch="wasm32"))] Vsi(String,String,graintracer_rust::native_vsi::EtsSource,DynamicImage)
 }
 #[derive(Clone,Copy,PartialEq)]enum Tool{Free,Polyline,Line,Erase,Pan,Select,Inside,Edge,RemoveMark,Scale}
-#[derive(Clone,Copy,PartialEq)]enum Tab{File,Draw,Edit,Display,Quality,Scale,Intercept,Plan}
+#[derive(Clone,Copy,PartialEq)]enum Tab{File,Draw,Edit,Display,Quality,Scale,Intercept,Plan,Settings}
+#[derive(Clone,Copy,PartialEq,Serialize,Deserialize)]
+enum UiTheme{Dark,Light}
+#[derive(Clone,Copy,PartialEq,Serialize,Deserialize)]
+#[serde(default)]
+struct UiPreferences{font_size:f32,theme:UiTheme}
+impl Default for UiPreferences{
+    fn default()->Self{Self{font_size:14.0,theme:UiTheme::Dark}}
+}
+impl UiPreferences{
+    fn normalized(mut self)->Self{
+        self.font_size=if self.font_size.is_finite(){self.font_size.clamp(10.,24.)}else{14.};self
+    }
+    #[cfg(not(target_arch="wasm32"))]
+    fn path()->Result<std::path::PathBuf,String>{
+        let base=std::env::var_os("LOCALAPPDATA").or_else(||std::env::var_os("XDG_CONFIG_HOME")).or_else(||std::env::var_os("HOME").map(|p|std::path::PathBuf::from(p).join(".config").into_os_string())).ok_or("設定保存先が見つかりません")?;
+        Ok(std::path::PathBuf::from(base).join("GrainTracerManual").join("ui-settings.json"))
+    }
+    fn load()->Self{
+        #[cfg(not(target_arch="wasm32"))]
+        {Self::path().ok().and_then(|p|std::fs::read(p).ok()).and_then(|b|serde_json::from_slice::<Self>(&b).ok()).unwrap_or_default().normalized()}
+        #[cfg(target_arch="wasm32")]
+        {Self::default()}
+    }
+    fn save(self)->Result<(),String>{
+        #[cfg(not(target_arch="wasm32"))]
+        {
+            let p=Self::path()?;if let Some(parent)=p.parent(){std::fs::create_dir_all(parent).map_err(|e|e.to_string())?;}
+            std::fs::write(p,serde_json::to_vec_pretty(&self).map_err(|e|e.to_string())?).map_err(|e|e.to_string())
+        }
+        #[cfg(target_arch="wasm32")]
+        {Ok(())}
+    }
+    fn apply(self,ctx:&egui::Context){
+        let dark=self.theme==UiTheme::Dark;
+        ctx.set_theme(if dark{egui::Theme::Dark}else{egui::Theme::Light});
+        let mut style=(*ctx.style()).clone();
+        let mut v=if dark{egui::Visuals::dark()}else{egui::Visuals::light()};
+        if dark{
+            v.panel_fill=Color32::from_rgb(32,40,51);v.window_fill=Color32::from_rgb(21,26,33);
+            v.extreme_bg_color=Color32::from_rgb(16,20,26);
+            v.widgets.inactive.bg_fill=Color32::from_rgb(48,59,73);v.widgets.hovered.bg_fill=Color32::from_rgb(64,81,104);
+            v.selection.bg_fill=Color32::from_rgb(21,94,171);
+            v.override_text_color=Some(Color32::from_rgb(230,237,243));
+        }else{
+            v.panel_fill=Color32::from_rgb(242,245,249);v.window_fill=Color32::from_rgb(255,255,255);
+            v.extreme_bg_color=Color32::from_rgb(225,231,238);
+            v.widgets.inactive.bg_fill=Color32::from_rgb(222,230,240);v.widgets.hovered.bg_fill=Color32::from_rgb(201,218,237);
+            v.selection.bg_fill=Color32::from_rgb(170,205,248);
+        }
+        style.visuals=v;style.spacing.item_spacing=Vec2::new(6.,4.);
+        let size=self.font_size;
+        for (kind,n) in [(egui::TextStyle::Body,size),(egui::TextStyle::Button,size),(egui::TextStyle::Small,(size-2.).max(8.)),(egui::TextStyle::Heading,size+4.),(egui::TextStyle::Monospace,size)]{
+            let family=if kind==egui::TextStyle::Monospace{egui::FontFamily::Monospace}else{egui::FontFamily::Proportional};
+            style.text_styles.insert(kind,egui::FontId::new(n,family));
+        }
+        ctx.set_style(style);ctx.request_repaint();
+    }
+    fn panel(self)->Color32{if self.theme==UiTheme::Dark{Color32::from_rgb(32,40,51)}else{Color32::from_rgb(242,245,249)}}
+    fn canvas(self)->Color32{if self.theme==UiTheme::Dark{Color32::from_rgb(16,20,26)}else{Color32::from_rgb(225,231,238)}}
+    fn hint(self)->Color32{if self.theme==UiTheme::Dark{Color32::from_rgb(170,185,201)}else{Color32::from_rgb(65,78,93)}}
+}
+#[cfg(not(target_arch="wasm32"))]
+fn vsi_choice_label(c:&graintracer_rust::native_vsi::Choice)->String{
+    let ets=c.ets.file_name().unwrap_or_default().to_string_lossy();
+    if let Some(vsi)=&c.vsi{
+        format!("{} / stack{} / {}",vsi.file_name().unwrap_or_default().to_string_lossy(),c.stack.unwrap_or(0),ets)
+    }else{
+        let parent=c.ets.parent().and_then(|p|p.file_name()).unwrap_or_default().to_string_lossy();
+        format!("[ETS単体] {} / {}",parent,ets)
+    }
+}
 struct App{
     p:Option<Project>, image:Option<DynamicImage>, texture:Option<TextureHandle>,
     #[cfg(not(target_arch="wasm32"))] bmp:Option<graintracer_rust::native_image::BmpSource>,
@@ -46,6 +117,7 @@ struct App{
     cal:[f64;2],scale_length:f64,brightness:i32,contrast:i32,saturation:i32,sharpness:i32,rows:Vec<Intercept>,status:String,
     selected:Option<usize>,edit_width:f64,snap:bool,image_alpha:f64,overlay_alpha:f64,collapsed:bool,
     revision:u64,plan_busy:bool,plan_verified:bool,scale_mm:bool,
+    ui_prefs:UiPreferences, suggestions:Vec<pixels::Suggestion>,
 }
 fn color(s:&str)->Color32{
     let n=u32::from_str_radix(s.trim_start_matches('#'),16).unwrap_or(0xff0000);
@@ -60,7 +132,7 @@ fn distance(p:Point,a:Point,b:Point)->f64{
 impl App{
     fn new()->Self{
         let(tx,rx)=mpsc::channel();
-        Self{p:None,image:None,texture:None,#[cfg(not(target_arch="wasm32"))]bmp:None,#[cfg(not(target_arch="wasm32"))]ets:None,#[cfg(not(target_arch="wasm32"))]vsi_choices:vec![],#[cfg(not(target_arch="wasm32"))]vsi_choice:0,tx,rx,tab:Tab::File,tool:Tool::Free,zoom:1.,offset:Vec2::ZERO,fit:true,draft:vec![],undo:vec![],redo:vec![],width:3.,color:Color32::from_rgb(255,48,48),opacity:1.,show_strokes:true,show_intercepts:false,show_marks:false,cal:[1.,1.],scale_length:100.,brightness:0,contrast:0,saturation:0,sharpness:0,rows:vec![],status:"準備完了：画像ファイルを選択してください".into(),selected:None,edit_width:3.,snap:true,image_alpha:1.,overlay_alpha:1.,collapsed:false,revision:0,plan_busy:false,plan_verified:false,scale_mm:false}
+        Self{p:None,image:None,texture:None,#[cfg(not(target_arch="wasm32"))]bmp:None,#[cfg(not(target_arch="wasm32"))]ets:None,#[cfg(not(target_arch="wasm32"))]vsi_choices:vec![],#[cfg(not(target_arch="wasm32"))]vsi_choice:0,tx,rx,tab:Tab::File,tool:Tool::Free,zoom:1.,offset:Vec2::ZERO,fit:true,draft:vec![],undo:vec![],redo:vec![],width:3.,color:Color32::from_rgb(255,48,48),opacity:1.,show_strokes:true,show_intercepts:false,show_marks:false,cal:[1.,1.],scale_length:100.,brightness:0,contrast:0,saturation:0,sharpness:0,rows:vec![],status:"準備完了：画像ファイルを選択してください".into(),selected:None,edit_width:3.,snap:true,image_alpha:1.,overlay_alpha:1.,collapsed:false,revision:0,plan_busy:false,plan_verified:false,scale_mm:false,ui_prefs:UiPreferences::load(),suggestions:vec![]}
     }
     fn open(&self,ctx:&egui::Context,json:bool){
         let tx=self.tx.clone();let ctx=ctx.clone();
@@ -176,9 +248,11 @@ impl App{
         self.undo.clear();self.redo.clear();self.draft.clear();self.selected=None;self.revision=self.revision.wrapping_add(1);self.plan_verified=false;self.fit=true;self.update_texture(ctx);self.recalc();
     }
     fn update_texture(&mut self,ctx:&egui::Context){
+        self.suggestions.clear();
         if let Some(im)=&self.image{
             let mut preview=im.thumbnail(2400,2400).to_rgba8();
             let (w,h)=preview.dimensions();let _=pixels::adjust(preview.as_mut(),w,h,self.brightness as f64,self.contrast as f64,self.saturation as f64,self.sharpness as f64);
+            self.suggestions=pixels::recommend(preview.as_raw());
             let c=egui::ColorImage::from_rgba_unmultiplied([preview.width() as usize,preview.height() as usize],preview.as_raw());
             self.texture=Some(ctx.load_texture("preview",c,egui::TextureOptions::LINEAR));
         }
@@ -319,7 +393,7 @@ impl eframe::App for App{
         if ctx.input(|i|i.modifiers.command&&i.key_pressed(egui::Key::S)){self.export(ctx,"json",false);}
         if ctx.input(|i|i.modifiers.command&&i.key_pressed(egui::Key::F1)){self.collapsed=!self.collapsed;}
         if !ctx.wants_keyboard_input(){for(k,t)in [(egui::Key::B,Tool::Free),(egui::Key::P,Tool::Polyline),(egui::Key::L,Tool::Line),(egui::Key::E,Tool::Erase),(egui::Key::M,Tool::Pan),(egui::Key::S,Tool::Select)]{if ctx.input(|i|!i.modifiers.command&&i.key_pressed(k)){self.choose_tool(t);}}}
-        egui::TopBottomPanel::top("ribbon").frame(egui::Frame::new().fill(Color32::from_rgb(32,40,51)).inner_margin(egui::Margin::symmetric(8,4))).show(ctx,|ui|{
+        egui::TopBottomPanel::top("ribbon").frame(egui::Frame::new().fill(self.ui_prefs.panel()).inner_margin(egui::Margin::symmetric(8,4))).show(ctx,|ui|{
             ui.horizontal(|ui|{
                 ui.strong("GrainTracer Manual");ui.small("Rust native alpha");
                 if ui.button("保存").clicked(){self.export(ctx,"json",false);}
@@ -329,7 +403,7 @@ impl eframe::App for App{
             });
             ui.separator();
             egui::ScrollArea::horizontal().id_salt("tabs").show(ui,|ui|{
-                ui.horizontal(|ui|{for(t,n)in[(Tab::File,"ファイル"),(Tab::Draw,"描画"),(Tab::Edit,"線の編集"),(Tab::Display,"表示"),(Tab::Quality,"画質調整"),(Tab::Scale,"スケール設定"),(Tab::Intercept,"切片法"),(Tab::Plan,"求積法")]{ui.selectable_value(&mut self.tab,t,n);}if ui.button(if self.collapsed{"リボンを展開"}else{"リボンを折りたたむ"}).clicked(){self.collapsed=!self.collapsed;}});
+                ui.horizontal(|ui|{for(t,n)in[(Tab::File,"ファイル"),(Tab::Draw,"描画"),(Tab::Edit,"線の編集"),(Tab::Display,"表示"),(Tab::Quality,"画質調整"),(Tab::Scale,"スケール設定"),(Tab::Intercept,"切片法"),(Tab::Plan,"求積法"),(Tab::Settings,"設定")]{ui.selectable_value(&mut self.tab,t,n);}if ui.button(if self.collapsed{"リボンを展開"}else{"リボンを折りたたむ"}).clicked(){self.collapsed=!self.collapsed;}});
             });
             if self.collapsed{return;}
             ui.separator();
@@ -338,7 +412,7 @@ impl eframe::App for App{
             match self.tab{
                 Tab::File=>{ui.horizontal(|ui|{if ui.button("画像を開く").clicked(){self.open(ctx,false);}if ui.button("作業を開く（JSON）").clicked(){self.open(ctx,true);}if ui.button("作業JSON保存").clicked(){self.export(ctx,"json",false);}ui.label("BMP / PNG / JPEG / TIFF / WebP / VSI / ETS");});
                     #[cfg(not(target_arch="wasm32"))]
-                    ui.horizontal(|ui|{if ui.button("VSIフォルダを開く").clicked(){self.open_vsi_folder(ctx);}if !self.vsi_choices.is_empty(){let label=self.vsi_choices.get(self.vsi_choice).map(|c|c.ets.display().to_string()).unwrap_or_default();egui::ComboBox::from_id_salt("vsi_choice").selected_text(label).show_ui(ui,|ui|{for(i,c)in self.vsi_choices.iter().enumerate(){ui.selectable_value(&mut self.vsi_choice,i,format!("stack{} / {}",c.stack.unwrap_or(0),c.ets.file_name().unwrap_or_default().to_string_lossy()));}});if ui.button("選択画像を開く／再試行").clicked(){self.open_vsi_choice(ctx);}}});
+                    ui.horizontal(|ui|{if ui.button("VSIフォルダを開く").clicked(){self.open_vsi_folder(ctx);}if !self.vsi_choices.is_empty(){let label=self.vsi_choices.get(self.vsi_choice).map(vsi_choice_label).unwrap_or_default();egui::ComboBox::from_id_salt("vsi_choice").selected_text(label).show_ui(ui,|ui|{for(i,c)in self.vsi_choices.iter().enumerate(){ui.selectable_value(&mut self.vsi_choice,i,vsi_choice_label(c)).on_hover_text(c.ets.display().to_string());}});if ui.button("選択画像を開く／再試行").clicked(){self.open_vsi_choice(ctx);}}});
                     ui.small("画像を開く・作業保存 ｜ VSIは関連するETSフォルダが必要");},
                 Tab::Draw=>{ui.horizontal(|ui|{for(t,n)in[(Tool::Free,"ペン"),(Tool::Polyline,"折れ線"),(Tool::Line,"直線"),(Tool::Erase,"線を削除"),(Tool::Pan,"移動")]{if ui.selectable_label(self.tool==t,n).clicked(){self.choose_tool(t);}}if ui.button("折れ線確定").clicked(){self.finish();}ui.separator();ui.label("色");ui.color_edit_button_srgba(&mut self.color);ui.label("新規線幅（原画像px）");ui.add(egui::DragValue::new(&mut self.width).range(1.0..=100.));ui.add(egui::Slider::new(&mut self.opacity,0.0..=1.).text("線の不透明度"));ui.checkbox(&mut self.snap,"端点吸着");});ui.small("描画ツール・新規線の設定");},
                 Tab::Edit=>{ui.horizontal(|ui|{
@@ -350,13 +424,40 @@ impl eframe::App for App{
                 });ui.small("既存線の太さ");},
                 Tab::Display=>{ui.horizontal(|ui|{if ui.button("全体表示").clicked(){self.fit=true;}if ui.button("原寸").clicked(){self.zoom=1.;self.offset=Vec2::ZERO;self.fit=false;}ui.separator();ui.checkbox(&mut self.show_strokes,"粒界表示");ui.add(egui::Slider::new(&mut self.image_alpha,0.0..=1.).text("画像表示"));ui.add(egui::Slider::new(&mut self.overlay_alpha,0.0..=1.).text("粒界全体表示"));});ui.small("表示倍率・レイヤー表示（H長押し：粒界一時非表示）");},
                 Tab::Quality=>{ui.horizontal(|ui|{let mut changed=false;
-                    changed|=ui.add(egui::Slider::new(&mut self.brightness,-50..=50).text("明度")).changed();
-                    changed|=ui.add(egui::Slider::new(&mut self.contrast,-50..=50).text("コントラスト")).changed();
-                    changed|=ui.add(egui::Slider::new(&mut self.saturation,-100..=100).text("彩度")).changed();
-                    changed|=ui.add(egui::Slider::new(&mut self.sharpness,0..=100).text("シャープネス")).changed();
+                    ui.label("明度");changed|=ui.add(egui::Slider::new(&mut self.brightness,-50..=50)).changed();
+                    ui.label("コントラスト");changed|=ui.add(egui::Slider::new(&mut self.contrast,-50..=50)).changed();
+                    ui.label("彩度");changed|=ui.add(egui::Slider::new(&mut self.saturation,-100..=100)).changed();
+                    ui.label("シャープネス");changed|=ui.add(egui::Slider::new(&mut self.sharpness,0..=100)).changed();
                     if ui.button("画質リセット").clicked(){self.brightness=0;self.contrast=0;self.saturation=0;self.sharpness=0;changed=true;}
                     if changed{self.update_texture(ctx);}
-                });ui.small("画像補正（表示のみ）");},
+                });
+                ui.horizontal(|ui|{
+                    if ui.button("線色を再提案").clicked(){self.update_texture(ctx);}
+                    ui.label("線色候補");
+                    if self.suggestions.is_empty(){ui.small("画像を開くと候補を表示します");}
+                    for candidate in &self.suggestions{
+                        let c=color(candidate.hex);
+                        let (r,response)=ui.allocate_exact_size(Vec2::splat(self.ui_prefs.font_size+6.),Sense::click());
+                        ui.painter().rect_filled(r,3.,c);
+                        if response.on_hover_text(format!("{} {} / スコア {:.2}",candidate.name,candidate.hex,candidate.score)).clicked(){self.color=c;}
+                        if ui.button(candidate.name).on_hover_text(candidate.hex).clicked(){self.color=c;}
+                    }
+                });ui.small("画像補正（表示のみ）・線色候補");},
+                Tab::Settings=>{
+                    let old=self.ui_prefs;
+                    ui.horizontal(|ui|{
+                        ui.label("文字サイズ");ui.add(egui::Slider::new(&mut self.ui_prefs.font_size,10.0..=24.0).step_by(1.0).suffix(" pt"));
+                        ui.separator();ui.label("テーマ");
+                        ui.selectable_value(&mut self.ui_prefs.theme,UiTheme::Dark,"ダーク");
+                        ui.selectable_value(&mut self.ui_prefs.theme,UiTheme::Light,"ライト");
+                        if ui.button("初期設定に戻す").clicked(){self.ui_prefs=UiPreferences::default();}
+                    });
+                    if old!=self.ui_prefs{
+                        self.ui_prefs=self.ui_prefs.normalized();self.ui_prefs.apply(ctx);
+                        self.status=match self.ui_prefs.save(){Ok(())=>"表示設定を保存しました".into(),Err(e)=>format!("表示設定の保存失敗：{e}")};
+                    }
+                    ui.small("文字サイズはGUIのみ変更・画像倍率や測定値には影響しません。設定は次回起動時に復元されます。");
+                },
                 Tab::Scale=>{ui.horizontal(|ui|{
                     ui.label("X µm/px");ui.add(egui::DragValue::new(&mut self.cal[0]).speed(0.001));ui.label("Y µm/px");ui.add(egui::DragValue::new(&mut self.cal[1]).speed(0.001));
                     if ui.button("適用").clicked()&&self.cal.iter().all(|v|v.is_finite()&&*v>0.){self.checkpoint();if let Some(p)=&mut self.p{p.calibration=Some(self.cal);}}
@@ -386,10 +487,10 @@ impl eframe::App for App{
             }
             });
         });
-        egui::TopBottomPanel::bottom("status").frame(egui::Frame::new().fill(Color32::from_rgb(32,40,51)).inner_margin(egui::Margin::symmetric(8,4))).show(ctx,|ui|{ui.label(&self.status);if let Some(p)=&self.p{ui.label(format!("{} × {} px | {} strokes | {:.0}% | {}",p.width,p.height,p.strokes.len(),self.zoom*100.,if p.calibration.is_some(){"校正済み"}else{"未校正 (px)"}));}});
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(16,20,26))).show(ctx,|ui|{
+        egui::TopBottomPanel::bottom("status").frame(egui::Frame::new().fill(self.ui_prefs.panel()).inner_margin(egui::Margin::symmetric(8,4))).show(ctx,|ui|{ui.label(&self.status);if let Some(p)=&self.p{ui.label(format!("{} × {} px | {} strokes | {:.0}% | {}",p.width,p.height,p.strokes.len(),self.zoom*100.,if p.calibration.is_some(){"校正済み"}else{"未校正 (px)"}));}});
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(self.ui_prefs.canvas())).show(ctx,|ui|{
             let (rect,response)=ui.allocate_exact_size(ui.available_size().max(Vec2::splat(1.)),Sense::click_and_drag());
-            let Some(p)=&self.p else{ui.painter().text(rect.center(),egui::Align2::CENTER_CENTER,"画像ファイルを開いてください\n元画像は変更されません",egui::FontId::proportional(14.),Color32::from_rgb(170,185,201));return;};let (w,h)=(p.width as f32,p.height as f32);
+            let Some(p)=&self.p else{ui.painter().text(rect.center(),egui::Align2::CENTER_CENTER,"画像ファイルを開いてください\n元画像は変更されません",egui::FontId::proportional(self.ui_prefs.font_size),self.ui_prefs.hint());return;};let (w,h)=(p.width as f32,p.height as f32);
             if self.fit{self.zoom=(rect.width()/w).min(rect.height()/h)*0.96;self.offset=rect.size()/2.-Vec2::new(w,h)*self.zoom/2.;self.fit=false;}
             if response.hovered(){let scroll=ctx.input(|i|i.smooth_scroll_delta.y);if scroll!=0.{let old=self.zoom;self.zoom=(self.zoom*(scroll*0.002).exp()).clamp(0.0001,32.);if let Some(pos)=ctx.input(|i|i.pointer.hover_pos()){let local=pos-rect.min;self.offset=local-(local-self.offset)*(self.zoom/old);}}}
             if response.dragged_by(egui::PointerButton::Middle)||(self.tool==Tool::Pan&&response.dragged_by(egui::PointerButton::Primary)){self.offset+=ctx.input(|i|i.pointer.delta());}
@@ -400,8 +501,17 @@ impl eframe::App for App{
             if self.show_strokes&&!ctx.input(|i|i.key_down(egui::Key::H)){
                 for(i,s)in p.strokes.iter().enumerate(){let selected=self.selected==Some(i);let pen=egui::Stroke::new((s.width as f32*zoom).max(0.5)+if selected{2.0}else{0.0},rgba(if selected{Color32::LIGHT_BLUE}else{color(&s.color)},s.opacity*self.overlay_alpha));for q in s.points.windows(2){let(a,b)=(screen(q[0]),screen(q[1]));if Rect::from_two_pos(a,b).expand(pen.width).intersects(rect){painter.line_segment([a,b],pen);}}}
             }
-            for q in self.draft.windows(2){painter.line_segment([screen(q[0]),screen(q[1])],egui::Stroke::new(2.0_f32,self.color));}
-            if self.tool!=Tool::Free{if let Some(last)=self.draft.last(){if let Some(pos)=response.hover_pos(){painter.line_segment([screen(*last),pos],egui::Stroke::new(1.0_f32,self.color));}}}
+            let draft_pen=if self.tool==Tool::Scale{egui::Stroke::new(2.0_f32,Color32::from_rgb(0,255,179))}else{egui::Stroke::new((self.width as f32*zoom).max(0.5),rgba(self.color,self.opacity*self.overlay_alpha))};
+            if !ctx.input(|i|i.key_down(egui::Key::H))&&(self.show_strokes||self.tool==Tool::Scale){
+                for q in self.draft.windows(2){painter.line_segment([screen(q[0]),screen(q[1])],draft_pen);}
+                if matches!(self.tool,Tool::Polyline|Tool::Line)||(self.tool==Tool::Scale&&self.draft.len()==1){
+                    if let Some(last)=self.draft.last(){if let Some(pos)=response.hover_pos(){
+                        let q=world(pos);let q=Point{x:q.x.clamp(0.,f64::from(p.width)),y:q.y.clamp(0.,f64::from(p.height))};
+                        let end=if self.tool==Tool::Scale{q}else{self.snap_point(q)};
+                        painter.line_segment([screen(*last),screen(end)],draft_pen);
+                    }}
+                }
+            }
             if self.show_intercepts{for r in &self.rows{let(a,b)=if r.vertical{(Point{x:r.position,y:0.},Point{x:r.position,y:f64::from(p.height)})}else{(Point{x:0.,y:r.position},Point{x:f64::from(p.width),y:r.position})};painter.line_segment([screen(a),screen(b)],egui::Stroke::new(1.5_f32,if r.vertical{Color32::from_rgb(66,197,255)}else{Color32::from_rgb(255,220,72)}));for &h in &r.hits{let q=if r.vertical{Point{x:r.position,y:h}}else{Point{x:h,y:r.position}};painter.circle_filled(screen(q),3.,Color32::from_rgb(255,64,64));painter.circle_stroke(screen(q),3.,egui::Stroke::new(1.0_f32,Color32::WHITE));}}}
             if self.show_marks{for m in &p.marks{painter.circle_filled(screen(Point{x:m.x,y:m.y}),4.,if m.edge{Color32::GOLD}else{Color32::GREEN});}}
             if self.tool==Tool::Free{
@@ -418,14 +528,7 @@ impl eframe::App for App{
 fn run_app()->eframe::Result<()>{
     let options=eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1280.0,900.0]).with_min_inner_size([760.0,500.0]),..Default::default()};
     eframe::run_native("GrainTracer Manual — Rust",options,Box::new(|cc|{
-        cc.egui_ctx.set_theme(egui::Theme::Dark);
-        let mut style=(*cc.egui_ctx.style()).clone();let mut visuals=egui::Visuals::dark();
-        visuals.panel_fill=Color32::from_rgb(32,40,51);visuals.window_fill=Color32::from_rgb(21,26,33);
-        visuals.extreme_bg_color=Color32::from_rgb(16,20,26);
-        visuals.widgets.inactive.bg_fill=Color32::from_rgb(48,59,73);visuals.widgets.hovered.bg_fill=Color32::from_rgb(64,81,104);
-        visuals.selection.bg_fill=Color32::from_rgb(21,94,171);visuals.override_text_color=Some(Color32::from_rgb(230,237,243));
-        style.visuals=visuals;style.spacing.item_spacing=Vec2::new(6.0,4.0);
-        cc.egui_ctx.set_style(style);
+        let app=App::new();app.ui_prefs.apply(&cc.egui_ctx);
         #[cfg(target_os="windows")]
         {
             let dir=std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(||"C:\\Windows".into())).join("Fonts");
@@ -435,7 +538,7 @@ fn run_app()->eframe::Result<()>{
                 cc.egui_ctx.set_fonts(fonts);break;
             }}
         }
-        Ok(Box::new(App::new()))
+        Ok(Box::new(app))
     }))
 }
 #[cfg(not(target_arch="wasm32"))]
