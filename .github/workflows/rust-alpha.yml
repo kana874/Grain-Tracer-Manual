@@ -1,26 +1,15 @@
-name: Rust alpha build
+name: Rust parity build
 on:
   push:
     branches: [rust-rewrite]
-    paths: ['rust/**', '.github/workflows/rust-alpha.yml']
+    paths: ['rust/**', 'src/**', 'index.html', '.github/workflows/rust-alpha.yml']
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: rust-parity-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
-  windows:
-    runs-on: windows-latest
-    defaults:
-      run:
-        working-directory: rust
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test
-      - run: cargo build --release
-      - uses: actions/upload-artifact@v4
-        with:
-          name: graintracer-rust-windows
-          path: rust/target/release/graintracer-rust.exe
   web:
     runs-on: ubuntu-latest
     defaults:
@@ -31,9 +20,41 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-      - run: cargo install trunk --locked
-      - run: trunk build --release
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - run: cargo install wasm-pack --locked
+      - run: wasm-pack build --target web --release --out-dir dist/pkg --out-name graintracer_rust --no-opt
+      - run: node build-parity.mjs
+      - run: node test-parity.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: graintracer-rust-web
           path: rust/dist
+  windows:
+    needs: web
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            rust
+            rust/desktop
+      - run: cargo test
+      - uses: actions/download-artifact@v4
+        with:
+          name: graintracer-rust-web
+          path: rust/dist
+      - run: cargo build --manifest-path desktop/Cargo.toml --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: graintracer-rust-windows
+          path: rust/desktop/target/release/graintracer-rust-desktop.exe
