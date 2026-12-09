@@ -1,43 +1,44 @@
-# GrainTracer Manual Rust — 0.1.0-alpha
+# GrainTracer Manual Rust — UI/feature parity migration
 
-Experimental standalone Rust implementation on branch rust-rewrite. The JavaScript app at the repository root is retained as the reference; main and its GitHub Pages configuration are not modified. The Rust application contains no hand-written JavaScript, and uses eframe/egui with the glow GPU backend (WebGL on web).
+The default build for rust-rewrite now uses the **original v0.2.20-alpha HTML/CSS** and existing feature-complete browser shell, with Rust/WASM replacing the measurement and image-processing kernels. The previous egui prototype is retained in rust/src/main.rs for reference only; it is no longer the primary distributed UI. The main branch and current GitHub Pages deployment are untouched.
 
-## Build
+## Browser build
 
-Native (Windows, Linux with eframe/rfd system dependencies, macOS):
-```sh
-cd rust
-cargo test
-cargo run --release
-```
-
-Browser:
 ```sh
 cd rust
 rustup target add wasm32-unknown-unknown
-cargo install trunk --locked
-trunk serve --release
+cargo install wasm-pack --locked
+wasm-pack build --target web --release --out-dir dist/pkg --out-name graintracer_rust --no-opt
+node build-parity.mjs
+node test-parity.mjs
+cd dist
+python -m http.server 8080
 ```
-Open the URL printed by Trunk. For static hosting run trunk build --release and serve the contents of rust/dist over HTTPS. The branch CI builds Windows and browser artifacts without deploying Pages. The web runtime uses generated JS bindings.
 
-## Implemented in source (not yet runtime verified)
+Open http://localhost:8080. Serve the entire dist directory together, not index.html alone. Use HTTPS for remote deployment.
 
-- Native/web UI, local file selection, GPU-backed preview, pan/zoom, visibility toggle (H), polylines/straight lines/erase, history.
-- BMP, PNG, JPEG, TIFF, WebP with a 128 MiB file and 24 MP decoded-image cap. Full decoding is deliberately bounded, not equivalent to the old tiled reader.
-- Manual X/Y calibration and scale bar, H1–H3/V1–V3 intercepts, stroke-width merging, overlap flag and count correction.
-- Full image scanline union-find planimetry, interior 1 / edge 0.5, manual markers; provisional automatic counts.
-- Separate JSON format with SHA256 identity check. CSV Japanese headings; JPEG overlays; new XLSX with embedded JPEG.
-- Core tests for duplicate merging, border half weight, closed region, empty image and weighted intercept mean.
+## Windows build
 
-## Not yet at feature parity
+After the browser build, run from rust:
+```sh
+cargo build --manifest-path desktop/Cargo.toml --release
+```
+The standalone EXE embeds the same web files and starts a read-only HTTP server bound to 127.0.0.1:18193 only. It opens the default browser; keep its console open. The stable port preserves browser-local storage across launches in the same profile. It is not an embedded native WebView window. The launcher does not read or transmit user images.
 
-VSI/ETS and JPEG2000, partial/tiled reading and source-resolution detail, TIFF/VSI automatic calibration, old project JSON/IndexedDB migration and autosave, preference persistence, freehand/snap/existing stroke width editing, saturation/sharpness/color recommendation, Japanese ribbon and fonts, exact JPG labels/legacy formatting, existing XLSX non-destructive append, paired export and uncalibrated confirmation, Worker-based planimetry, precise old/new output regression tests, production memory and performance profiling. Undo currently snapshots the project (100 limit); not the final optimized data structure.
+## Rust/WASM paths
 
-Do not use the alpha for production measurements until real-image and legacy parity tests pass. Current scanline logic preserves the legacy limits and assumptions; it is not a certification of ASTM compliance. No speed improvement is claimed without benchmarks. Source-level changes are not a successful build or deploy.
+- H1–H3 / V1–V3 intercept calculation, round-ended stroke bands, overlap and half weights.
+- Full-image scanline union-find planimetry in a separate module Web Worker. Progress currently starts/ends instead of reporting each row.
+- Brightness, contrast, saturation, sharpening, line-color suggestions.
+- BMP header parsing and bounded BMP/TIFF row sampling; browser File.slice preserves legacy large-image limits.
+- Point-to-segment distance used by erase and select.
 
-## Next steps
+The build checks exact original HTML/CSS prefix preservation and replaces named legacy functions at build time; it aborts if a source marker is missing/ambiguous. The old bundle stays intact at the repository root.
 
-1. Verify CI build and desktop/browser smoke tests.
-2. Port range-based BMP/TIFF and ETS pyramid reader with bounded cache and JPEG2000 decoding; verify with actual VSI specimens.
-3. Add old JSON import/autosave, remaining drawing and calibration operations, and OOXML-preserving workbook append.
-4. Compare results against main on identical traces including edge cases, then benchmark load time, pan FPS, calculation latency and peak RAM on the target computer.
+## Functionality retained in original browser shell (not yet translated to Rust)
+
+VSI/ETS folder selection and tiled JPEG/JPEG2000 decoding/cache, TIFF metadata parsing/calibration, native browser Canvas rendering, controls and event handling, autosave and project settings, image fingerprint and legacy JSON compatibility, export including existing workbook append and annotated JPG, file permissions, and remaining application state. These are intentionally not removed to avoid regressions. This is a compatibility-preserving **partial Rust migration**, not a complete language rewrite. Original browser limitations remain, including format coverage. Browser-local data are origin-specific; use JSON to transfer work between Pages and the local launcher.
+
+## Verification
+
+CI builds the WebAssembly library and the embedded Windows launcher, runs Rust unit tests, compares 25 trace fixtures against the actual legacy source, tests image-processing parity, and runs Chromium smoke tests for eight ribbon tabs, BMP loading, drawing, intercepts and worker planimetry. Successful compilation alone is not proof of real VSI compatibility or complete visual/functional parity; compare real microscope images and XLSX results before production use. No performance improvement is claimed until measured.
