@@ -1,4 +1,4 @@
-mod measure;
+use graintracer_rust::{measure,pixels,report};
 use measure::{Point,Stroke,Mark,Intercept};
 use eframe::egui::{self,Color32,Pos2,Rect,Vec2,Sense,TextureHandle};
 use serde::{Deserialize,Serialize};
@@ -26,15 +26,17 @@ impl Project {
     }
     fn in_bounds(&self,p:Point)->bool{p.x.is_finite()&&p.y.is_finite()&&p.x>=0.&&p.y>=0.&&p.x<=f64::from(self.width)&&p.y<=f64::from(self.height)}
 }
-enum Message{ Open(String,Vec<u8>,bool), Notice(String) }
-#[derive(Clone,Copy,PartialEq)]enum Tool{Polyline,Line,Erase,Pan,Inside,Edge,RemoveMark,Scale}
-#[derive(Clone,Copy,PartialEq)]enum Tab{File,Draw,Scale,Intercept,Plan,Display}
+enum Message{ Open(String,Vec<u8>,bool), Notice(String), Plan(u64,Result<Vec<Mark>,String>) }
+#[derive(Clone,Copy,PartialEq)]enum Tool{Free,Polyline,Line,Erase,Pan,Select,Inside,Edge,RemoveMark,Scale}
+#[derive(Clone,Copy,PartialEq)]enum Tab{File,Draw,Edit,Display,Quality,Scale,Intercept,Plan}
 struct App{
     p:Option<Project>, image:Option<DynamicImage>, texture:Option<TextureHandle>,
     tx:Sender<Message>,rx:Receiver<Message>, tab:Tab,tool:Tool,
     zoom:f32, offset:Vec2, fit:bool, draft:Vec<Point>, undo:Vec<(Project,Vec<Point>)>,redo:Vec<(Project,Vec<Point>)>,
     width:f64,color:Color32,opacity:f64,show_strokes:bool,show_intercepts:bool,show_marks:bool,
-    cal:[f64;2],scale_length:f64,brightness:i32,contrast:f32,rows:Vec<Intercept>,status:String,
+    cal:[f64;2],scale_length:f64,brightness:i32,contrast:i32,saturation:i32,sharpness:i32,rows:Vec<Intercept>,status:String,
+    selected:Option<usize>,edit_width:f64,snap:bool,image_alpha:f64,overlay_alpha:f64,collapsed:bool,
+    revision:u64,plan_busy:bool,plan_verified:bool,scale_mm:bool,
 }
 fn color(s:&str)->Color32{
     let n=u32::from_str_radix(s.trim_start_matches('#'),16).unwrap_or(0xff0000);
@@ -49,7 +51,7 @@ fn distance(p:Point,a:Point,b:Point)->f64{
 impl App{
     fn new()->Self{
         let(tx,rx)=mpsc::channel();
-        Self{p:None,image:None,texture:None,tx,rx,tab:Tab::File,tool:Tool::Polyline,zoom:1.,offset:Vec2::ZERO,fit:true,draft:vec![],undo:vec![],redo:vec![],width:2.,color:Color32::RED,opacity:1.,show_strokes:true,show_intercepts:true,show_marks:true,cal:[1.,1.],scale_length:100.,brightness:0,contrast:0.,rows:vec![],status:"Open a microscopy image".into()}
+        Self{p:None,image:None,texture:None,tx,rx,tab:Tab::File,tool:Tool::Free,zoom:1.,offset:Vec2::ZERO,fit:true,draft:vec![],undo:vec![],redo:vec![],width:3.,color:Color32::from_rgb(255,48,48),opacity:1.,show_strokes:true,show_intercepts:false,show_marks:false,cal:[1.,1.],scale_length:100.,brightness:0,contrast:0,saturation:0,sharpness:0,rows:vec![],status:"準備完了：画像ファイルを選択してください".into(),selected:None,edit_width:3.,snap:true,image_alpha:1.,overlay_alpha:1.,collapsed:false,revision:0,plan_busy:false,plan_verified:false,scale_mm:false}
     }
     fn open(&self,ctx:&egui::Context,json:bool){
         let tx=self.tx.clone();let ctx=ctx.clone();
@@ -90,7 +92,7 @@ impl App{
             let p:Project=serde_json::from_slice(&b).map_err(|e|e.to_string())?;
             let current=self.p.as_ref().ok_or("Open the matching image first")?;
             if !p.valid()||p.hash!=current.hash||p.width!=current.width||p.height!=current.height{return Err("Invalid project or image mismatch".into());}
-            self.cal=p.calibration.unwrap_or([1.,1.]);self.p=Some(p);self.undo.clear();self.redo.clear();self.draft.clear();self.recalc();return Ok(());
+            self.cal=p.calibration.unwrap_or([1.,1.]);self.p=Some(p);self.undo.clear();self.redo.clear();self.draft.clear();self.selected=None;self.revision=self.revision.wrapping_add(1);self.plan_verified=false;self.recalc();return Ok(());
         }
         let reader=image::ImageReader::new(std::io::Cursor::new(&b)).with_guessed_format().map_err(|e|e.to_string())?;
         let(w,h)=reader.into_dimensions().map_err(|e|e.to_string())?;
@@ -99,11 +101,12 @@ impl App{
         let mut limits=image::Limits::default();limits.max_alloc=Some(256*1024*1024);reader.limits(limits);
         let im=reader.decode().map_err(|e|e.to_string())?;
         self.p=Some(Project::new(name,format!("{:x}",Sha256::digest(&b)),w,h));
-        self.image=Some(im);self.cal=[1.,1.];self.undo.clear();self.redo.clear();self.draft.clear();self.rows.clear();self.fit=true;self.update_texture(ctx);self.recalc();Ok(())
+        self.image=Some(im);self.cal=[1.,1.];self.undo.clear();self.redo.clear();self.draft.clear();self.rows.clear();self.selected=None;self.revision=self.revision.wrapping_add(1);self.plan_verified=false;self.fit=true;self.update_texture(ctx);self.recalc();Ok(())
     }
     fn update_texture(&mut self,ctx:&egui::Context){
         if let Some(im)=&self.image{
-            let preview=im.thumbnail(2400,2400).brighten(self.brightness).adjust_contrast(self.contrast).to_rgba8();
+            let mut preview=im.thumbnail(2400,2400).to_rgba8();
+            let (w,h)=preview.dimensions();let _=pixels::adjust(preview.as_mut(),w,h,self.brightness as f64,self.contrast as f64,self.saturation as f64,self.sharpness as f64);
             let c=egui::ColorImage::from_rgba_unmultiplied([preview.width() as usize,preview.height() as usize],preview.as_raw());
             self.texture=Some(ctx.load_texture("preview",c,egui::TextureOptions::LINEAR));
         }
@@ -111,29 +114,51 @@ impl App{
     fn checkpoint(&mut self){if let Some(p)=&self.p{self.undo.push((p.clone(),self.draft.clone()));if self.undo.len()>100{self.undo.remove(0);}self.redo.clear();}}
     fn history(&mut self,redo:bool){
         let (from,to)=if redo{(&mut self.redo,&mut self.undo)}else{(&mut self.undo,&mut self.redo)};
-        if let Some((p,d))=from.pop(){if let Some(old)=self.p.replace(p){to.push((old,std::mem::replace(&mut self.draft,d)));}self.cal=self.p.as_ref().and_then(|p|p.calibration).unwrap_or([1.,1.]);self.recalc();}
+        if let Some((p,d))=from.pop(){if let Some(old)=self.p.replace(p){to.push((old,std::mem::replace(&mut self.draft,d)));}self.cal=self.p.as_ref().and_then(|p|p.calibration).unwrap_or([1.,1.]);self.selected=None;self.revision=self.revision.wrapping_add(1);self.plan_verified=false;self.recalc();}
     }
-    fn invalidate(&mut self){if let Some(p)=&mut self.p{p.marks.clear();p.overrides=[None;6];}self.recalc();}
+    fn invalidate(&mut self){self.revision=self.revision.wrapping_add(1);self.plan_verified=false;if let Some(p)=&mut self.p{p.marks.clear();p.overrides=[None;6];}self.recalc();}
     fn recalc(&mut self){self.rows=self.p.as_ref().map(|p|measure::intercepts(&p.strokes,p.width,p.height,p.tolerance)).unwrap_or_default();}
     fn finish(&mut self){if self.draft.len()<2{return;}self.checkpoint();if let Some(p)=&mut self.p{p.strokes.push(Stroke{points:std::mem::take(&mut self.draft),width:self.width,color:hex(self.color),opacity:self.opacity});}self.invalidate();}
     fn actual_rows(&self)->Vec<Intercept>{
         let mut rows=self.rows.clone();if let Some(p)=&self.p{for (i,r) in rows.iter_mut().enumerate(){if let Some(n)=p.overrides[i]{r.count=n;r.overlap=false;}}}rows
     }
-    fn auto_plan(&mut self){
-        if let Some(p)=&self.p{match measure::plan_components(&p.strokes,p.width,p.height){
-            Ok(m)=>{self.checkpoint();self.p.as_mut().unwrap().marks=m;self.status="Provisional count; visually verify boundaries".into();},
-            Err(e)=>self.status=e,
-        }}
+    fn auto_plan(&mut self,ctx:&egui::Context){
+        if self.plan_busy{return;}
+        if let Some(p)=&self.p{
+            if p.strokes.is_empty(){return;}
+            let trace=p.strokes.clone();let(w,h)=(p.width,p.height);let rev=self.revision;
+            let tx=self.tx.clone();let ctx=ctx.clone();
+            self.plan_busy=true;self.show_marks=true;self.plan_verified=false;self.status="求積法：原画像走査中…".into();
+            #[cfg(not(target_arch="wasm32"))]
+            std::thread::spawn(move||{let _=tx.send(Message::Plan(rev,measure::plan_components(&trace,w,h)));ctx.request_repaint();});
+            #[cfg(target_arch="wasm32")]
+            {let _=tx.send(Message::Plan(rev,measure::plan_components(&trace,w,h)));ctx.request_repaint();}
+        }
     }
+    fn snap_point(&self,q:Point)->Point{
+        if !self.snap{return q;}
+        let mut best=q;let mut d=10.0/f64::from(self.zoom);
+        if let Some(p)=&self.p{for s in &p.strokes{for a in [s.points.first(),s.points.last()].into_iter().flatten(){let n=(q.x-a.x).hypot(q.y-a.y);if n<d{d=n;best=*a;}}}}best
+    }
+    fn choose_tool(&mut self,t:Tool){if self.tool!=t{self.draft.clear();self.tool=t;}}
+    fn change_width(&mut self,all:bool){
+        if self.p.is_none(){return;}
+        if !all && self.selected.is_none(){return;}
+        self.checkpoint();
+        if let Some(p)=&mut self.p{for(i,s)in p.strokes.iter_mut().enumerate(){if all||self.selected==Some(i){s.width=self.edit_width.clamp(1.,100.);}}}
+        self.invalidate();
+    }
+    fn tool_name(&self)->&'static str{match self.tool{Tool::Free=>"ペン",Tool::Polyline=>"折れ線",Tool::Line=>"直線",Tool::Erase=>"線を削除",Tool::Pan=>"移動",Tool::Select=>"線を選択",Tool::Inside=>"内部粒 +1",Tool::Edge=>"境界粒 +0.5",Tool::RemoveMark=>"マーカー削除",Tool::Scale=>"スケールバー2点"}}
     fn click(&mut self,q:Point){
         if !self.p.as_ref().is_some_and(|p|p.in_bounds(q)){return;}
         match self.tool{
-            Tool::Polyline|Tool::Line=>{self.checkpoint();self.draft.push(q);if self.tool==Tool::Line&&self.draft.len()==2{self.finish();}},
-            Tool::Erase=>{let p=self.p.as_ref().unwrap();let hit=p.strokes.iter().rposition(|s|s.points.windows(2).any(|v|distance(q,v[0],v[1])<=s.width/2.+8./f64::from(self.zoom)));if let Some(i)=hit{self.checkpoint();self.p.as_mut().unwrap().strokes.remove(i);self.invalidate();}},
-            Tool::Inside|Tool::Edge=>{self.checkpoint();self.p.as_mut().unwrap().marks.push(Mark{x:q.x,y:q.y,edge:self.tool==Tool::Edge});},
-            Tool::RemoveMark=>{let hit=self.p.as_ref().unwrap().marks.iter().position(|m|(m.x-q.x).hypot(m.y-q.y)<10./f64::from(self.zoom));if let Some(i)=hit{self.checkpoint();self.p.as_mut().unwrap().marks.remove(i);}},
-            Tool::Scale=>{self.draft.push(q);if self.draft.len()==2{let d=distance(self.draft[0],self.draft[1],self.draft[1]);if d>0.&&self.scale_length.is_finite()&&self.scale_length>0.{self.checkpoint();self.cal=[self.scale_length/d;2];self.p.as_mut().unwrap().calibration=Some(self.cal);}self.draft.clear();}},
-            Tool::Pan=>{}
+            Tool::Polyline|Tool::Line=>{let q=self.snap_point(q);self.checkpoint();self.draft.push(q);if self.tool==Tool::Line&&self.draft.len()==2{self.finish();}},
+            Tool::Erase=>{let p=self.p.as_ref().unwrap();let hit=p.strokes.iter().rposition(|s|s.points.windows(2).any(|v|distance(q,v[0],v[1])<=s.width/2.+8./f64::from(self.zoom)));if let Some(i)=hit{self.checkpoint();self.p.as_mut().unwrap().strokes.remove(i);self.selected=None;self.invalidate();}},
+            Tool::Select=>{let p=self.p.as_ref().unwrap();self.selected=p.strokes.iter().rposition(|s|s.points.windows(2).any(|v|distance(q,v[0],v[1])<=s.width/2.+8./f64::from(self.zoom)));if let Some(i)=self.selected{self.edit_width=p.strokes[i].width;}},
+            Tool::Inside|Tool::Edge=>{self.checkpoint();self.revision=self.revision.wrapping_add(1);self.plan_verified=false;let edge=self.tool==Tool::Edge;let marks=&mut self.p.as_mut().unwrap().marks;if let Some(m)=marks.iter_mut().find(|m|(m.x-q.x).hypot(m.y-q.y)<6./f64::from(self.zoom)){m.edge=edge;}else{marks.push(Mark{x:q.x,y:q.y,edge});}},
+            Tool::RemoveMark=>{let hit=self.p.as_ref().unwrap().marks.iter().position(|m|(m.x-q.x).hypot(m.y-q.y)<10./f64::from(self.zoom));if let Some(i)=hit{self.checkpoint();self.p.as_mut().unwrap().marks.remove(i);self.revision=self.revision.wrapping_add(1);self.plan_verified=false;}},
+            Tool::Scale=>{if self.draft.len()>=2{self.draft.clear();}self.draft.push(q);},
+            Tool::Pan|Tool::Free=>{}
         }
     }
     fn results(&self,plan:bool)->Vec<Vec<String>>{
@@ -141,10 +166,10 @@ impl App{
         let f=|v:Option<f64>|v.map(|x|x.to_string()).unwrap_or_default();
         if plan{
             let inside=p.marks.iter().filter(|m|!m.edge).count();let edge=p.marks.len()-inside;
-            let n=inside as f64+0.5*edge as f64;let area=f64::from(p.width)*f64::from(p.height)*cal[0]*cal[1];
-            let m=if p.calibration.is_some()&&n>0.{Some(1.+(n/area*1e6*25.4_f64.powi(2)).log2())}else{None};
+            let metrics=report::plan_metrics(p.width,p.height,inside,edge,p.calibration.map(|c|report::Calibration{x:c[0],y:c[1]}));
+            let (n,area,m)=(metrics.effective,metrics.area,metrics.m);
             return vec![vec!["内側粒数".into(),"端部粒数".into(),"換算粒数".into(),format!("測定面積 [{unit}²]"),format!("平均粒径 [{unit}]"),"ASTM参考M".into(),"測定方式".into()],
-            vec![inside.to_string(),edge.to_string(),n.to_string(),area.to_string(),f(measure::equivalent_diameter(p.width,p.height,&p.marks,cal)),f(m),"求積法（暫定）".into()]];
+            vec![inside.to_string(),edge.to_string(),n.to_string(),area.to_string(),f(metrics.ecd),f(m),"求積法（暫定）".into()]];
         }
         let rows=self.actual_rows();
         let mut out=vec![vec!["測定線".into(),format!("測定線実長 [{unit}]"),"採用交点数".into(),format!("平均粒径 [{unit}]"),"ASTM参考M".into(),"測定方式".into()]];
@@ -156,6 +181,7 @@ impl App{
     }
     fn annotated(&self,plan:bool)->Result<Vec<u8>,String>{
         let p=self.p.as_ref().ok_or("No image")?;let mut im=self.image.as_ref().ok_or("No image")?.thumbnail(4096,4096).to_rgba8();
+        let(w,h)=im.dimensions();pixels::adjust(im.as_mut(),w,h,self.brightness as f64,self.contrast as f64,self.saturation as f64,self.sharpness as f64).map_err(str::to_owned)?;
         let (sx,sy)=(f64::from(im.width())/f64::from(p.width),f64::from(im.height())/f64::from(p.height));let scale=sx.min(sy);
         let xy=|q:Point|(q.x*sx,q.y*sy);
         for s in &p.strokes{let c=color(&s.color);for q in s.points.windows(2){line(&mut im,xy(q[0]),xy(q[1]),(s.width*scale).max(1.),[c.r(),c.g(),c.b(),255]);}}
@@ -173,7 +199,7 @@ impl App{
         if kind=="json"{match serde_json::to_vec_pretty(p){Ok(b)=>self.save(ctx,format!("{stem}.json"),b),Err(e)=>self.status=e.to_string()}return;}
         let rows=self.results(plan);
         let result:Result<Vec<u8>,String>=match kind{
-            "csv"=>Ok(format!("\u{feff}{}\r\n",rows.iter().map(|r|r.iter().map(|s|format!("\"{}\"",s.replace('"',"\"\""))).collect::<Vec<_>>().join(",")).collect::<Vec<_>>().join("\r\n")).into_bytes()),
+            "csv"=>Ok(report::csv_text(&rows).into_bytes()),
             "jpg"=>self.annotated(plan),
             "xlsx"=>self.xlsx(&rows,plan,&stem),
             _=>Err("Unknown export".into()),
@@ -204,55 +230,101 @@ fn line(im:&mut RgbaImage,a:(f64,f64),b:(f64,f64),width:f64,c:[u8;4]){
 }
 impl eframe::App for App{
     fn update(&mut self,ctx:&egui::Context,_:&mut eframe::Frame){
-        while let Ok(m)=self.rx.try_recv(){match m{Message::Open(n,b,j)=>self.status=match self.load(ctx,n,b,j){Ok(())=>"Loaded".into(),Err(e)=>e},Message::Notice(s)=>self.status=s}}
+        while let Ok(m)=self.rx.try_recv(){match m{Message::Open(n,b,j)=>self.status=match self.load(ctx,n,b,j){Ok(())=>"読み込み完了".into(),Err(e)=>e},Message::Notice(s)=>self.status=s,Message::Plan(rev,result)=>{self.plan_busy=false;if rev==self.revision{match result{Ok(m)=>{self.checkpoint();self.p.as_mut().unwrap().marks=m;self.status="求積法：暫定検出完了（目視確認してください）".into();},Err(e)=>self.status=e}}}}}
         if ctx.input(|i|i.modifiers.command&&i.key_pressed(egui::Key::Z)){self.history(false);}
         if ctx.input(|i|i.modifiers.command&&i.key_pressed(egui::Key::Y)){self.history(true);}
         if ctx.input(|i|i.key_pressed(egui::Key::Escape)){self.draft.clear();}
         if ctx.input(|i|i.key_pressed(egui::Key::Enter))&&self.tool==Tool::Polyline{self.finish();}
+        if ctx.input(|i|i.modifiers.command&&i.key_pressed(egui::Key::S)){self.export(ctx,"json",false);}
+        if ctx.input(|i|i.modifiers.command&&i.key_pressed(egui::Key::F1)){self.collapsed=!self.collapsed;}
+        if !ctx.wants_keyboard_input(){for(k,t)in [(egui::Key::B,Tool::Free),(egui::Key::P,Tool::Polyline),(egui::Key::L,Tool::Line),(egui::Key::E,Tool::Erase),(egui::Key::M,Tool::Pan),(egui::Key::S,Tool::Select)]{if ctx.input(|i|!i.modifiers.command&&i.key_pressed(k)){self.choose_tool(t);}}}
         egui::TopBottomPanel::top("ribbon").show(ctx,|ui|{
-            ui.horizontal_wrapped(|ui|{for(t,n)in[(Tab::File,"File"),(Tab::Draw,"Draw / edit"),(Tab::Scale,"Scale"),(Tab::Intercept,"Intercept"),(Tab::Plan,"Planimetric"),(Tab::Display,"Display")]{ui.selectable_value(&mut self.tab,t,n);}if ui.button("Undo").clicked(){self.history(false);}if ui.button("Redo").clicked(){self.history(true);}});
+            ui.horizontal(|ui|{
+                ui.strong("GrainTracer Manual");ui.small("Rust native alpha");
+                if ui.button("保存").clicked(){self.export(ctx,"json",false);}
+                if ui.button("戻す").clicked(){self.history(false);}
+                if ui.button("やり直す").clicked(){self.history(true);}
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{ui.label(format!("ツール：{}",self.tool_name()));});
+            });
             ui.separator();
+            egui::ScrollArea::horizontal().id_salt("tabs").show(ui,|ui|{
+                ui.horizontal(|ui|{for(t,n)in[(Tab::File,"ファイル"),(Tab::Draw,"描画"),(Tab::Edit,"線の編集"),(Tab::Display,"表示"),(Tab::Quality,"画質調整"),(Tab::Scale,"スケール設定"),(Tab::Intercept,"切片法"),(Tab::Plan,"求積法")]{ui.selectable_value(&mut self.tab,t,n);}if ui.button(if self.collapsed{"リボンを展開"}else{"リボンを折りたたむ"}).clicked(){self.collapsed=!self.collapsed;}});
+            });
+            if self.collapsed{return;}
+            ui.separator();
+            egui::ScrollArea::horizontal().id_salt("ribbon_controls").show(ui,|ui|{
+            ui.set_min_height(48.0);
             match self.tab{
-                Tab::File=>{ui.horizontal_wrapped(|ui|{if ui.button("Open image").clicked(){self.open(ctx,false);}if ui.button("Open project").clicked(){self.open(ctx,true);}if ui.button("Save JSON").clicked(){self.export(ctx,"json",false);}ui.label("Alpha: BMP/PNG/JPEG/TIFF/WebP, max 24 MP; VSI not yet supported.");});},
-                Tab::Draw=>{ui.horizontal_wrapped(|ui|{for(t,n)in[(Tool::Polyline,"Polyline"),(Tool::Line,"Line"),(Tool::Erase,"Erase"),(Tool::Pan,"Pan")]{if ui.selectable_value(&mut self.tool,t,n).clicked(){self.draft.clear();}}ui.add(egui::Slider::new(&mut self.width,1.0..=100.).text("Width px"));ui.color_edit_button_srgba(&mut self.color);ui.add(egui::Slider::new(&mut self.opacity,0.0..=1.).text("Opacity"));if ui.button("Finish").clicked(){self.finish();}});},
-                Tab::Scale=>{ui.horizontal_wrapped(|ui|{
-                    ui.label("µm/px X/Y");ui.add(egui::DragValue::new(&mut self.cal[0]).speed(0.001));ui.add(egui::DragValue::new(&mut self.cal[1]).speed(0.001));
-                    if ui.button("Apply").clicked()&&self.cal.iter().all(|v|v.is_finite()&&*v>0.){self.checkpoint();if let Some(p)=&mut self.p{p.calibration=Some(self.cal);}}
-                    if ui.button("Clear").clicked(){self.checkpoint();if let Some(p)=&mut self.p{p.calibration=None;}}
-                    ui.label("Scale bar µm");ui.add(egui::DragValue::new(&mut self.scale_length));if ui.button("Pick 2 points").clicked(){self.tool=Tool::Scale;self.draft.clear();}
-                });},
-                Tab::Intercept=>{ui.horizontal_wrapped(|ui|{
-                    ui.checkbox(&mut self.show_intercepts,"Show H/V");let mut tol=self.p.as_ref().map_or(0.,|p|p.tolerance);
-                    if ui.add(egui::DragValue::new(&mut tol).range(0.0..=100.).prefix("Merge px ")).changed(){if let Some(p)=&mut self.p{p.tolerance=tol;p.overrides=[None;6];}self.recalc();}
-                    for k in ["csv","jpg","xlsx"]{if ui.button(k.to_uppercase()).clicked(){self.export(ctx,k,false);}}
+                Tab::File=>{ui.horizontal(|ui|{if ui.button("画像を開く").clicked(){self.open(ctx,false);}if ui.button("作業を開く（JSON）").clicked(){self.open(ctx,true);}if ui.button("作業JSON保存").clicked(){self.export(ctx,"json",false);}ui.label("BMP / PNG / JPEG / TIFF / WebP");});ui.small("画像を開く・作業保存 ｜ VSI/ETSは未移植");},
+                Tab::Draw=>{ui.horizontal(|ui|{for(t,n)in[(Tool::Free,"ペン"),(Tool::Polyline,"折れ線"),(Tool::Line,"直線"),(Tool::Erase,"線を削除"),(Tool::Pan,"移動")]{if ui.selectable_label(self.tool==t,n).clicked(){self.choose_tool(t);}}if ui.button("折れ線確定").clicked(){self.finish();}ui.separator();ui.label("色");ui.color_edit_button_srgba(&mut self.color);ui.label("新規線幅（原画像px）");ui.add(egui::DragValue::new(&mut self.width).range(1.0..=100.));ui.add(egui::Slider::new(&mut self.opacity,0.0..=1.).text("線の不透明度"));ui.checkbox(&mut self.snap,"端点吸着");});ui.small("描画ツール・新規線の設定");},
+                Tab::Edit=>{ui.horizontal(|ui|{
+                    if ui.selectable_label(self.tool==Tool::Select,"線を選択").clicked(){self.choose_tool(Tool::Select);}
+                    ui.label("既存線幅");ui.add(egui::DragValue::new(&mut self.edit_width).range(1.0..=100.0));ui.label("px");
+                    if ui.add_enabled(self.selected.is_some(),egui::Button::new("選択線に適用")).clicked(){self.change_width(false);}
+                    if ui.add_enabled(self.p.as_ref().is_some_and(|p|!p.strokes.is_empty()),egui::Button::new("全線に適用")).clicked(){self.change_width(true);}
+                    ui.label(self.selected.map(|i|format!("選択中：線 {}",i+1)).unwrap_or("選択なし".into()));
+                });ui.small("既存線の太さ");},
+                Tab::Display=>{ui.horizontal(|ui|{if ui.button("全体表示").clicked(){self.fit=true;}if ui.button("原寸").clicked(){self.zoom=1.;self.offset=Vec2::ZERO;self.fit=false;}ui.separator();ui.checkbox(&mut self.show_strokes,"粒界表示");ui.add(egui::Slider::new(&mut self.image_alpha,0.0..=1.).text("画像表示"));ui.add(egui::Slider::new(&mut self.overlay_alpha,0.0..=1.).text("粒界全体表示"));});ui.small("表示倍率・レイヤー表示（H長押し：粒界一時非表示）");},
+                Tab::Quality=>{ui.horizontal(|ui|{let mut changed=false;
+                    changed|=ui.add(egui::Slider::new(&mut self.brightness,-50..=50).text("明度")).changed();
+                    changed|=ui.add(egui::Slider::new(&mut self.contrast,-50..=50).text("コントラスト")).changed();
+                    changed|=ui.add(egui::Slider::new(&mut self.saturation,-100..=100).text("彩度")).changed();
+                    changed|=ui.add(egui::Slider::new(&mut self.sharpness,0..=100).text("シャープネス")).changed();
+                    if ui.button("画質リセット").clicked(){self.brightness=0;self.contrast=0;self.saturation=0;self.sharpness=0;changed=true;}
+                    if changed{self.update_texture(ctx);}
+                });ui.small("画像補正（表示のみ）");},
+                Tab::Scale=>{ui.horizontal(|ui|{
+                    ui.label("X µm/px");ui.add(egui::DragValue::new(&mut self.cal[0]).speed(0.001));ui.label("Y µm/px");ui.add(egui::DragValue::new(&mut self.cal[1]).speed(0.001));
+                    if ui.button("適用").clicked()&&self.cal.iter().all(|v|v.is_finite()&&*v>0.){self.checkpoint();if let Some(p)=&mut self.p{p.calibration=Some(self.cal);}}
+                    if ui.button("5×参照値").clicked(){self.checkpoint();self.cal=[0.684949047;2];if let Some(p)=&mut self.p{p.calibration=Some(self.cal);}self.status="参照値：同一撮影条件か確認してください".into();}
+                    if ui.button("未校正").clicked(){self.checkpoint();if let Some(p)=&mut self.p{p.calibration=None;}}
+                    ui.separator();if ui.button("スケールバー2点").clicked(){self.choose_tool(Tool::Scale);self.draft.clear();}
+                    ui.label("実長");ui.add(egui::DragValue::new(&mut self.scale_length));ui.selectable_value(&mut self.scale_mm,false,"µm");ui.selectable_value(&mut self.scale_mm,true,"mm");
+                    if ui.add_enabled(self.tool==Tool::Scale&&self.draft.len()==2,egui::Button::new("校正")).clicked(){let a=self.draft[0];let b=self.draft[1];let d=(a.x-b.x).hypot(a.y-b.y);let len=self.scale_length*if self.scale_mm{1000.0}else{1.0};if d>=1.0&&len.is_finite()&&len>0.0{self.checkpoint();self.cal=[len/d;2];if let Some(p)=&mut self.p{p.calibration=Some(self.cal);}self.choose_tool(Tool::Free);}}
+                    if ui.button("取消").clicked(){self.choose_tool(Tool::Free);self.draft.clear();}
+                });ui.small(if self.p.as_ref().and_then(|p|p.calibration).is_some(){"校正済み"}else{"未校正（pxのみ）"});},
+                Tab::Intercept=>{ui.horizontal(|ui|{
+                    ui.checkbox(&mut self.show_intercepts,"測定線・交点表示");let mut tol=self.p.as_ref().map_or(0.,|p|p.tolerance);
+                    if ui.add(egui::DragValue::new(&mut tol).range(0.0..=100.).prefix("追加統合距離 ")).changed(){if let Some(p)=&mut self.p{p.tolerance=tol;p.overrides=[None;6];}self.recalc();}
+                    for(k,n)in [("csv","CSV出力"),("jpg","JPG出力"),("xlsx","XLSX新規出力")]{if ui.button(n).clicked(){self.export(ctx,k,false);}}
+                    if ui.button("補正リセット").clicked(){if let Some(p)=&mut self.p{p.overrides=[None;6];}}
                 });
                 let rows=self.actual_rows();let cal=self.p.as_ref().and_then(|p|p.calibration).unwrap_or([1.,1.]);
-                ui.horizontal_wrapped(|ui|{for(i,r)in rows.iter().enumerate(){ui.label(format!("{}: {}{}",r.name,r.count,if r.overlap{" overlap"}else{""}));let mut n=r.count;if ui.add(egui::DragValue::new(&mut n).range(0.0..=1e9).speed(0.5)).changed(){if let Some(p)=&mut self.p{p.overrides[i]=Some(n);}}}
-                    if ui.button("Reset corrections").clicked(){if let Some(p)=&mut self.p{p.overrides=[None;6];}}
-                    ui.label(format!("Mean: {}",measure::mean_intercept(&rows,cal).map(|v|format!("{v:.2}")).unwrap_or("—".into())));
-                });},
-                Tab::Plan=>{ui.horizontal_wrapped(|ui|{if ui.button("Auto count (provisional)").clicked(){self.auto_plan();}for(t,n)in[(Tool::Inside,"Inside +1"),(Tool::Edge,"Edge +0.5"),(Tool::RemoveMark,"Remove marker")]{ui.selectable_value(&mut self.tool,t,n);}ui.checkbox(&mut self.show_marks,"Show markers");for k in ["csv","jpg","xlsx"]{if ui.button(k.to_uppercase()).clicked(){self.export(ctx,k,true);}}if let Some(p)=&self.p{ui.label(format!("{} inside / {} edge",p.marks.iter().filter(|m|!m.edge).count(),p.marks.iter().filter(|m|m.edge).count()));}});},
-                Tab::Display=>{ui.horizontal_wrapped(|ui|{if ui.button("Fit").clicked(){self.fit=true;}ui.checkbox(&mut self.show_strokes,"Show strokes (hold H to hide)");let b=ui.add(egui::Slider::new(&mut self.brightness,-100..=100).text("Brightness")).changed();let c=ui.add(egui::Slider::new(&mut self.contrast,-50.0..=50.).text("Contrast")).changed();if b||c{self.update_texture(ctx);}});}
+                ui.horizontal(|ui|{for(i,r)in rows.iter().enumerate(){ui.vertical(|ui|{ui.strong(format!("{}：{}",r.name,measure::mean_intercept(std::slice::from_ref(r),cal).map(|v|format!("{v:.2}")).unwrap_or("—".into())));let mut n=r.count;if ui.add(egui::DragValue::new(&mut n).range(0.0..=1e9).speed(0.5)).changed(){if let Some(p)=&mut self.p{p.overrides[i]=Some(n);}}});}});
+                ui.label(format!("全方向 {} ｜ 横 {} ｜ 縦 {}",measure::mean_intercept(&rows,cal).map(|v|format!("{v:.2}")).unwrap_or("—".into()),measure::mean_intercept(rows.get(..3).unwrap_or(&[]),cal).map(|v|format!("{v:.2}")).unwrap_or("—".into()),measure::mean_intercept(rows.get(3..).unwrap_or(&[]),cal).map(|v|format!("{v:.2}")).unwrap_or("—".into())));
+                },
+                Tab::Plan=>{ui.horizontal(|ui|{ui.checkbox(&mut self.show_marks,"粒マーカー表示");if ui.add_enabled(!self.plan_busy,egui::Button::new("画像全体から粒を検出")).clicked(){self.auto_plan(ctx);}for(t,n)in[(Tool::Inside,"内部粒 +1"),(Tool::Edge,"境界粒 +0.5"),(Tool::RemoveMark,"マーカー削除")]{if ui.selectable_label(self.tool==t,n).clicked(){self.choose_tool(t);self.show_marks=true;}}
+                    if ui.button("計数終了").clicked(){self.choose_tool(Tool::Free);}
+                    if ui.button("リセット").clicked(){self.checkpoint();if let Some(p)=&mut self.p{p.marks.clear();}self.revision=self.revision.wrapping_add(1);self.plan_verified=false;}
+                    if ui.add_enabled(!self.plan_busy&&self.p.as_ref().is_some_and(|p|!p.marks.is_empty()),egui::Button::new("目視確認済みにする")).clicked(){self.plan_verified=true;self.choose_tool(Tool::Free);}
+                    for(k,n)in[("csv","CSV出力"),("jpg","JPG出力"),("xlsx","XLSX新規出力")]{if ui.button(n).clicked(){self.export(ctx,k,true);}}
+                });if let Some(p)=&self.p{let m=report::plan_metrics(p.width,p.height,p.marks.iter().filter(|m|!m.edge).count(),p.marks.iter().filter(|m|m.edge).count(),p.calibration.map(|c|report::Calibration{x:c[0],y:c[1]}));ui.label(format!("内部 {} ｜ 境界 {} ｜ 換算粒数 {} ｜ 平均粒径 {} ｜ {}",m.inside,m.edge,m.effective,m.ecd.map(|v|format!("{v:.2}")).unwrap_or("—".into()),if self.plan_verified{"確認済み"}else{"未確認"}));}},
             }
+            });
         });
-        egui::TopBottomPanel::bottom("status").show(ctx,|ui|{ui.label(&self.status);if let Some(p)=&self.p{ui.label(format!("{} × {} px | {} strokes | {:.0}% | {}",p.width,p.height,p.strokes.len(),self.zoom*100.,if p.calibration.is_some(){"Calibrated"}else{"UNCALIBRATED (px)"}));}});
-        egui::CentralPanel::default().show(ctx,|ui|{
+        egui::TopBottomPanel::bottom("status").show(ctx,|ui|{ui.label(&self.status);if let Some(p)=&self.p{ui.label(format!("{} × {} px | {} strokes | {:.0}% | {}",p.width,p.height,p.strokes.len(),self.zoom*100.,if p.calibration.is_some(){"校正済み"}else{"未校正 (px)"}));}});
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(16,20,26))).show(ctx,|ui|{
             let (rect,response)=ui.allocate_exact_size(ui.available_size().max(Vec2::splat(1.)),Sense::click_and_drag());
-            let Some(p)=&self.p else{return;};let (w,h)=(p.width as f32,p.height as f32);
+            let Some(p)=&self.p else{ui.painter().text(rect.center(),egui::Align2::CENTER_CENTER,"画像ファイルを開いてください\n元画像は変更されません",egui::FontId::proportional(14.),Color32::from_rgb(170,185,201));return;};let (w,h)=(p.width as f32,p.height as f32);
             if self.fit{self.zoom=(rect.width()/w).min(rect.height()/h)*0.96;self.offset=rect.size()/2.-Vec2::new(w,h)*self.zoom/2.;self.fit=false;}
             if response.hovered(){let scroll=ctx.input(|i|i.smooth_scroll_delta.y);if scroll!=0.{let old=self.zoom;self.zoom=(self.zoom*(scroll*0.002).exp()).clamp(0.0001,32.);if let Some(pos)=ctx.input(|i|i.pointer.hover_pos()){let local=pos-rect.min;self.offset=local-(local-self.offset)*(self.zoom/old);}}}
             if response.dragged_by(egui::PointerButton::Middle)||(self.tool==Tool::Pan&&response.dragged_by(egui::PointerButton::Primary)){self.offset+=ctx.input(|i|i.pointer.delta());}
             let origin=rect.min+self.offset;let zoom=self.zoom;let screen=|p:Point|origin+Vec2::new(p.x as f32,p.y as f32)*zoom;
             let world=|p:Pos2|{let v=(p-origin)/zoom;Point{x:f64::from(v.x),y:f64::from(v.y)}};
             let ir=Rect::from_min_size(origin,Vec2::new(w,h)*zoom);let painter=ui.painter().with_clip_rect(rect.intersect(ir));
-            if let Some(t)=&self.texture{painter.image(t.id(),ir,Rect::from_min_max(Pos2::ZERO,Pos2::new(1.,1.)),Color32::WHITE);}
+            if let Some(t)=&self.texture{painter.image(t.id(),ir,Rect::from_min_max(Pos2::ZERO,Pos2::new(1.,1.)),rgba(Color32::WHITE,self.image_alpha));}
             if self.show_strokes&&!ctx.input(|i|i.key_down(egui::Key::H)){
-                for s in &p.strokes{let pen=egui::Stroke::new((s.width as f32*zoom).max(0.5),rgba(color(&s.color),s.opacity));for q in s.points.windows(2){let(a,b)=(screen(q[0]),screen(q[1]));if Rect::from_two_pos(a,b).expand(pen.width).intersects(rect){painter.line_segment([a,b],pen);}}}
+                for(i,s)in p.strokes.iter().enumerate(){let selected=self.selected==Some(i);let pen=egui::Stroke::new((s.width as f32*zoom).max(0.5)+if selected{2.0}else{0.0},rgba(if selected{Color32::LIGHT_BLUE}else{color(&s.color)},s.opacity*self.overlay_alpha));for q in s.points.windows(2){let(a,b)=(screen(q[0]),screen(q[1]));if Rect::from_two_pos(a,b).expand(pen.width).intersects(rect){painter.line_segment([a,b],pen);}}}
             }
             for q in self.draft.windows(2){painter.line_segment([screen(q[0]),screen(q[1])],egui::Stroke::new(2.0_f32,self.color));}
-            if let Some(last)=self.draft.last(){if let Some(pos)=response.hover_pos(){painter.line_segment([screen(*last),pos],egui::Stroke::new(1.0_f32,self.color));}}
-            if self.show_intercepts{for r in &self.rows{let(a,b)=if r.vertical{(Point{x:r.position,y:0.},Point{x:r.position,y:f64::from(p.height)})}else{(Point{x:0.,y:r.position},Point{x:f64::from(p.width),y:r.position})};painter.line_segment([screen(a),screen(b)],egui::Stroke::new(1.5_f32,Color32::CYAN));for &h in &r.hits{let q=if r.vertical{Point{x:r.position,y:h}}else{Point{x:h,y:r.position}};painter.circle_filled(screen(q),3.,Color32::YELLOW);}}}
+            if self.tool!=Tool::Free{if let Some(last)=self.draft.last(){if let Some(pos)=response.hover_pos(){painter.line_segment([screen(*last),pos],egui::Stroke::new(1.0_f32,self.color));}}}
+            if self.show_intercepts{for r in &self.rows{let(a,b)=if r.vertical{(Point{x:r.position,y:0.},Point{x:r.position,y:f64::from(p.height)})}else{(Point{x:0.,y:r.position},Point{x:f64::from(p.width),y:r.position})};painter.line_segment([screen(a),screen(b)],egui::Stroke::new(1.5_f32,if r.vertical{Color32::from_rgb(66,197,255)}else{Color32::from_rgb(255,220,72)}));for &h in &r.hits{let q=if r.vertical{Point{x:r.position,y:h}}else{Point{x:h,y:r.position}};painter.circle_filled(screen(q),3.,Color32::from_rgb(255,64,64));painter.circle_stroke(screen(q),3.,egui::Stroke::new(1.0_f32,Color32::WHITE));}}}
             if self.show_marks{for m in &p.marks{painter.circle_filled(screen(Point{x:m.x,y:m.y}),4.,if m.edge{Color32::GOLD}else{Color32::GREEN});}}
+            if self.tool==Tool::Free{
+                if response.drag_started_by(egui::PointerButton::Primary){self.draft.clear();if let Some(pos)=response.interact_pointer_pos(){let q=world(pos);if self.p.as_ref().is_some_and(|p|p.in_bounds(q)){self.draft.push(self.snap_point(q));}}}
+                if response.dragged_by(egui::PointerButton::Primary){if let Some(pos)=response.interact_pointer_pos(){let q=world(pos);if !self.draft.is_empty()&&self.p.as_ref().is_some_and(|p|p.in_bounds(q))&&self.draft.last().is_some_and(|a|(a.x-q.x).hypot(a.y-q.y)>0.3){self.draft.push(q);}}}
+                if response.drag_stopped_by(egui::PointerButton::Primary){if let Some(q)=self.draft.last().copied(){let snap=self.snap_point(q);if let Some(last)=self.draft.last_mut(){*last=snap;}}self.finish();self.draft.clear();}
+            }
             if response.clicked_by(egui::PointerButton::Primary){if let Some(pos)=response.interact_pointer_pos(){self.click(world(pos));}}
             if response.clicked_by(egui::PointerButton::Secondary)&&self.tool==Tool::Polyline{self.finish();}
         });
@@ -260,7 +332,26 @@ impl eframe::App for App{
 }
 #[cfg(not(target_arch="wasm32"))]
 fn main()->eframe::Result<()>{
-    eframe::run_native("GrainTracer Rust alpha",eframe::NativeOptions::default(),Box::new(|_|Ok(Box::new(App::new()))))
+    let options=eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1280.0,900.0]).with_min_inner_size([760.0,500.0]),..Default::default()};
+    eframe::run_native("GrainTracer Manual — Rust",options,Box::new(|cc|{
+        let mut style=(*cc.egui_ctx.style()).clone();let mut visuals=egui::Visuals::dark();
+        visuals.panel_fill=Color32::from_rgb(32,40,51);visuals.window_fill=Color32::from_rgb(21,26,33);
+        visuals.extreme_bg_color=Color32::from_rgb(16,20,26);
+        visuals.widgets.inactive.bg_fill=Color32::from_rgb(48,59,73);visuals.widgets.hovered.bg_fill=Color32::from_rgb(64,81,104);
+        visuals.selection.bg_fill=Color32::from_rgb(21,94,171);visuals.override_text_color=Some(Color32::from_rgb(230,237,243));
+        style.visuals=visuals;style.spacing.item_spacing=Vec2::new(6.0,4.0);
+        cc.egui_ctx.set_style(style);
+        #[cfg(target_os="windows")]
+        {
+            let dir=std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(||"C:\\Windows".into())).join("Fonts");
+            for filename in ["meiryo.ttc","YuGothR.ttc","msgothic.ttc"]{if let Ok(bytes)=std::fs::read(dir.join(filename)){
+                let mut fonts=egui::FontDefinitions::default();fonts.font_data.insert("Japanese system".into(),egui::FontData::from_owned(bytes).into());
+                for family in [egui::FontFamily::Proportional,egui::FontFamily::Monospace]{fonts.families.entry(family).or_default().push("Japanese system".into());}
+                cc.egui_ctx.set_fonts(fonts);break;
+            }}
+        }
+        Ok(Box::new(App::new()))
+    }))
 }
 #[cfg(target_arch="wasm32")]
 fn main(){
