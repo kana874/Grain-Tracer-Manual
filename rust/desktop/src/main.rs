@@ -2,7 +2,7 @@ use include_dir::{include_dir,Dir};
 use tiny_http::{Header,Method,Response,Server,StatusCode};
 static DIST:Dir<'_>=include_dir!("$CARGO_MANIFEST_DIR/../dist");
 fn main()->Result<(),Box<dyn std::error::Error+Send+Sync>>{
-    let server=Server::http("127.0.0.1:0")?;
+    let server=Server::http("127.0.0.1:18193").map_err(|e|format!("Cannot bind local port 18193 (close another GrainTracer Rust instance): {e}"))?;
     let addr=server.server_addr().to_ip().ok_or("Not a TCP address")?;
     let url=format!("http://{addr}/");
     println!("GrainTracer Manual Rust: {url}");
