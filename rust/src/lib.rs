@@ -59,6 +59,11 @@ mod web {
         report::csv_json(rows).map_err(|e|JsValue::from_str(&e))
     }
     #[wasm_bindgen]
+    pub fn sha256_parts(meta:&[u8],first:&[u8],middle:&[u8],tail:&[u8])->String{
+        use sha2::{Digest,Sha256};
+        let mut h=Sha256::new();for p in [meta,first,middle,tail]{h.update(p);}format!("{:x}",h.finalize())
+    }
+    #[wasm_bindgen]
     pub fn segment_distance(px:f64,py:f64,ax:f64,ay:f64,bx:f64,by:f64)->f64{
         let(dx,dy)=(bx-ax,by-ay);
         let l=dx*dx+dy*dy;
