@@ -30,6 +30,9 @@ jobs:
       - run: wasm-pack build --target web --release --out-dir dist/pkg --out-name graintracer_rust --no-opt
       - run: node build-parity.mjs
       - run: node test-parity.mjs
+      - run: npm install --no-save --no-package-lock playwright
+      - run: npx playwright install --with-deps chromium
+      - run: node test-browser.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: graintracer-rust-web
