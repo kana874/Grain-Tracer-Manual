@@ -60,6 +60,13 @@ replaceRange("    let out = ty * target.width * 4;","    if (ty % 20",`    rust.
 replaceRange("    for(let tx=0;tx<target.width;tx++){","    if(ty%32",`    rust.sample_image_row(row,rgba.subarray(ty*target.width*4,(ty+1)*target.width*4),w,header.bytesPerPixel,0);`);
 replaceRange("  for(let i=0;i<p.width;i++){","  if(j%32",`  const begin=(sy-cacheStart)*h.rowBytes+x*h.channels;
   rust.sample_image_row(cache.subarray(begin,begin+w*h.channels),out.data.subarray(j*p.width*4,(j+1)*p.width*4),w,h.channels,h.channels===3?1:h.photo===0?3:2);`);
+replaceRange("function csvText(","function resultStem(",`function csvText(rows){
+ return rust.csv_text(JSON.stringify(rows.map(r=>r.map(v=>String(v??"")))))
+}`);
+replaceRange("function planMetrics(","function runRustPlan(",`function planMetrics(width,height,marks,cal){
+ const inside=marks.filter(m=>m.kind==="inside").length,edge=marks.filter(m=>m.kind==="edge").length;
+ return JSON.parse(rust.plan_metrics(width,height,inside,edge,cal?.x??1,cal?.y??1,!!cal))
+}`);
 if(html.slice(0,html.indexOf('<script type="module">'))!==legacy.slice(0,legacy.indexOf(marker)))throw Error("Unexpected UI/template modification");
 mkdirSync(dist,{recursive:true});
 writeFileSync(resolve(dist,"index.html"),html);
