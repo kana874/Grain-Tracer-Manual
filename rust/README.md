@@ -1,8 +1,22 @@
-# GrainTracer Manual Rust — UI/feature parity migration
+# GrainTracer Manual Rust — two independent frontends
 
-The default build for rust-rewrite now uses the **original v0.2.20-alpha HTML/CSS** and existing feature-complete browser shell, with Rust/WASM replacing the measurement and image-processing kernels. The previous egui prototype is retained in rust/src/main.rs for reference only; it is no longer the primary distributed UI. The main branch and current GitHub Pages deployment are untouched.
+Branch rust-rewrite retains the legacy source and main remains untouched. Windows is now a native Rust executable using eframe/egui + OpenGL. It does not use a browser, a WebView, a local HTTP server, HTML, JavaScript, or WASM at runtime. The web build uses the original v0.2.20-alpha HTML/CSS with Rust/WASM kernels. Both targets use the same Rust measurement and reporting modules.
 
-## Browser build
+## Windows (native)
+
+```powershell
+cd rust
+cargo test
+cargo run --release --bin graintracer-rust
+```
+
+The artifact is graintracer-rust-windows-native, containing graintracer-rust.exe. It opens a standalone native window. The old rust/desktop localhost launcher is retained only as historical reference and is excluded from CI and distribution.
+
+Native UI recreates the eight Japanese ribbon tabs, dark palette, drawing, width editing, layer display, calibration, intercept and planimetric controls. Japanese font fallback uses fonts installed in Windows; no font is bundled. Native appearance is a reconstruction, not pixel-identical HTML/CSS. Uses Rust file dialogs, BMP/PNG/JPEG/TIFF/WebP reading, OpenGL preview, history, image quality adjustment, sampled BMP row reads, Rust JSON/CSV/JPG/new XLSX export. Planimetry runs on a background Rust thread. Native BMP preview and result image decode directly from source file in bounded rows, not full-image allocation. Other formats retain 128 MiB input / 24 MP full-decode limits.
+
+**Native gaps:** VSI/ETS/JPEG2000, high-resolution viewport tiles, large TIFF partial decoding and automatic metadata calibration, browser JSON compatibility and persistent autosave/preferences, existing XLSX append, SVG/PNG exports, exact annotation/report formatting and paired export, some UI and status behavior. Native is still alpha; do not use as the production replacement before real-image parity checks.
+
+## Browser (same original HTML/CSS)
 
 ```sh
 cd rust
@@ -15,30 +29,12 @@ cd dist
 python -m http.server 8080
 ```
 
-Open http://localhost:8080. Serve the entire dist directory together, not index.html alone. Use HTTPS for remote deployment.
+Open http://localhost:8080. Host the full dist folder on HTTPS for browser distribution. The browser artifact is graintracer-rust-web. Existing GitHub Pages deployment is not changed.
 
-## Windows build
+Rust/WASM paths: intercept calculation, full-image planimetry in a module Worker, planimetric metrics, brightness/contrast/saturation/sharpness, color suggestions, line distance, BMP header parsing, bounded BMP/TIFF row sampling, CSV quoting/encoding, sampled SHA-256 source identity. The build preserves the original UI prefix exactly.
 
-After the browser build, run from rust:
-```sh
-cargo build --manifest-path desktop/Cargo.toml --release
-```
-The standalone EXE embeds the same web files and starts a read-only HTTP server bound to 127.0.0.1:18193 only. It opens the default browser; keep its console open. The stable port preserves browser-local storage across launches in the same profile. It is not an embedded native WebView window. The launcher does not read or transmit user images.
-
-## Rust/WASM paths
-
-- H1–H3 / V1–V3 intercept calculation, round-ended stroke bands, overlap and half weights.
-- Full-image scanline union-find planimetry in a separate module Web Worker. Progress currently starts/ends instead of reporting each row.
-- Brightness, contrast, saturation, sharpening, line-color suggestions.
-- BMP header parsing and bounded BMP/TIFF row sampling; browser File.slice preserves legacy large-image limits.
-- Point-to-segment distance used by erase and select.
-
-The build checks exact original HTML/CSS prefix preservation and replaces named legacy functions at build time; it aborts if a source marker is missing/ambiguous. The old bundle stays intact at the repository root.
-
-## Functionality retained in original browser shell (not yet translated to Rust)
-
-VSI/ETS folder selection and tiled JPEG/JPEG2000 decoding/cache, TIFF metadata parsing/calibration, native browser Canvas rendering, controls and event handling, autosave and project settings, image fingerprint and legacy JSON compatibility, export including existing workbook append and annotated JPG, file permissions, and remaining application state. These are intentionally not removed to avoid regressions. This is a compatibility-preserving **partial Rust migration**, not a complete language rewrite. Original browser limitations remain, including format coverage. Browser-local data are origin-specific; use JSON to transfer work between Pages and the local launcher.
+The browser shell still uses JavaScript for DOM events, browser file APIs, Canvas, project state, storage, TIFF metadata parsing, VSI/ETS/JPEG2000, and export composition/OOXML workbook editing. Existing behavior is kept to avoid dropping features; migration is not complete. Generated wasm-bindgen glue will remain even after further migration.
 
 ## Verification
 
-CI builds the WebAssembly library and the embedded Windows launcher, runs Rust unit tests, compares 25 trace fixtures against the actual legacy source, tests image-processing parity, and runs Chromium smoke tests for eight ribbon tabs, BMP loading, drawing, intercepts and worker planimetry. Successful compilation alone is not proof of real VSI compatibility or complete visual/functional parity; compare real microscope images and XLSX results before production use. No performance improvement is claimed until measured.
+Independent web and Windows CI jobs: native Rust tests/build, WASM build, legacy fixture comparison, pixel/report/hash comparison, Chromium smoke tests of all eight ribbon layouts, BMP load, tracing and measurement. No measured speed or memory improvement is claimed. Native UI and real VSI/workbook parity still require verification.
