@@ -1,6 +1,7 @@
-mod measure;
-mod pixels;
-mod bitmap;
+pub mod measure;
+pub mod pixels;
+pub mod bitmap;
+pub mod report;
 use measure::Stroke;
 use serde::Serialize;
 
@@ -45,6 +46,15 @@ mod web {
     #[wasm_bindgen]
     pub fn sample_image_row(src:&[u8],dst:&mut [u8],width:u32,channels:u32,format:u32)->Result<(),JsValue>{
         bitmap::sample_row(src,dst,width,channels,format).map_err(JsValue::from_str)
+    }
+    #[wasm_bindgen]
+    pub fn plan_metrics(w:u32,h:u32,inside:u32,edge:u32,x:f64,y:f64,calibrated:bool)->Result<String,JsValue>{
+        let cal=if calibrated{Some(report::Calibration{x,y})}else{None};
+        serde_json::to_string(&report::plan_metrics(w,h,inside as usize,edge as usize,cal)).map_err(|e|JsValue::from_str(&e.to_string()))
+    }
+    #[wasm_bindgen]
+    pub fn csv_text(rows:&str)->Result<String,JsValue>{
+        report::csv_json(rows).map_err(|e|JsValue::from_str(&e))
     }
     #[wasm_bindgen]
     pub fn segment_distance(px:f64,py:f64,ax:f64,ay:f64,bx:f64,by:f64)->f64{
