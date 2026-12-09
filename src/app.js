@@ -220,7 +220,7 @@ function csvText(rows){return "\ufeff"+rows.map(r=>r.map(v=>'"'+String(v??"").re
 function resultStem(src){return (src.vsiName||src.name).replace(/\.[^.]+$/,"")+"_測定結果"}
 function interceptCsvRows(rows,cal,extraGap,jpg){
  const unit=cal?"µm":"px";
- const headers=["測定線","測定線実長 ["+unit+"]","採用交点数 [個]","平均切片長 ["+unit+"]","ASTM粒度番号参考値 [M]","測定線長さ [px]","自動交点数 [個]","測定線との重なり","X方向校正値 [µm/px]","Y方向校正値 [µm/px]","校正値の取得元","追加統合距離 [px]","統合交点数 [個]","重複判定方式","測定方式","出力画像幅 [px]","出力画像高さ [px]"];
+ const headers=["測定線","測定線実長 ["+unit+"]","採用交点数 [個]","平均粒径 ["+unit+"]","ASTM粒度番号参考値 [M]","測定線長さ [px]","自動交点数 [個]","測定線との重なり","X方向校正値 [µm/px]","Y方向校正値 [µm/px]","校正値の取得元","追加統合距離 [px]","統合交点数 [個]","重複判定方式","測定方式","出力画像幅 [px]","出力画像高さ [px]"];
  function row(name,r){
   const count=r.reduce((n,l)=>n+l.used,0),length=r.reduce((n,l)=>n+l.actual,0),mean=meanLength(r);
   return [name,length,count,mean,cal?macroMIntercept(mean):null,r.reduce((n,l)=>n+l.length,0),r.reduce((n,l)=>n+l.count,0),r.some(l=>l.overlap)?"あり":"なし",cal?.x,cal?.y,cal?.label??"未校正",extraGap,r.reduce((n,l)=>n+l.merged,0),"線幅による描画領域の統合","切片法",jpg.width,jpg.height];
@@ -229,7 +229,7 @@ function interceptCsvRows(rows,cal,extraGap,jpg){
 }
 function planCsvRows(src,marks,cal,meta,jpg){
  const m=planMetrics(src.width,src.height,marks,cal),unit=cal?"µm":"px";
- return [["測定範囲","測定面積 ["+unit+"²]","換算粒数 [個]","円相当径 ["+unit+"]","ASTM粒度番号参考値 [M]","平均粒面積 ["+unit+"²]","粒数密度 [個/mm²]","内部粒数 [個]","端部粒数 [個]","X方向校正値 [µm/px]","Y方向校正値 [µm/px]","校正値の取得元","原画像幅 [px]","原画像高さ [px]","計数方法","目視確認状態","解析解像度 [px]","測定方式","出力画像幅 [px]","出力画像高さ [px]"],
+ return [["測定範囲","測定面積 ["+unit+"²]","換算粒数 [個]","平均粒径 ["+unit+"]","ASTM粒度番号参考値 [M]","平均粒面積 ["+unit+"²]","粒数密度 [個/mm²]","内部粒数 [個]","端部粒数 [個]","X方向校正値 [µm/px]","Y方向校正値 [µm/px]","校正値の取得元","原画像幅 [px]","原画像高さ [px]","計数方法","目視確認状態","解析解像度 [px]","測定方式","出力画像幅 [px]","出力画像高さ [px]"],
  ["画像全体",m.area,m.effective,m.ecd,m.M,m.avg,m.density,m.inside,m.edge,cal?.x,cal?.y,cal?.label??"未校正",src.width,src.height,({auto:"自動検出",manual:"手動計数",edited:"自動検出＋手動補正"})[meta.origin]??"不明",meta.verified?"確認済み":"未確認",meta.raster??"","求積法（内部1・端部0.5）",jpg.width,jpg.height]];
 }
 function planMetrics(width,height,marks,cal){
@@ -326,7 +326,7 @@ function updatePlan(){
  $("planCounts").textContent=m?"内部 "+m.inside+" ｜ 境界 "+m.edge+" ｜ 換算粒数 "+fmt(m.effective):"画像を開いてください";
  $("planArea").textContent=m?"測定面積 "+fmt(m.area)+" "+unit+"²":"—";
  $("planMeanArea").textContent=m&&!plan.stale?"平均粒面積 "+fmt(m.avg)+" "+unit+"²":"平均粒面積 —";
- $("planEcd").textContent=m&&!plan.stale?"円相当径 "+fmt(m.ecd)+" "+unit:"円相当径 —";
+ $("planEcd").textContent=m&&!plan.stale?"平均粒径 "+fmt(m.ecd)+" "+unit:"平均粒径 —";
  $("planDensity").textContent=m&&calibration&&!plan.stale?"粒数密度 "+fmt(m.density)+" 個/mm² ｜ 参考 M "+fmt(m.M):"粒数密度・M —";
  const action={inside:"粒界線だけで閉じた粒の中をクリック",edge:"画像の四辺に接する粒の中をクリック",remove:"削除するマーカーをクリック"}[planMode];
  const flags=[planBusy?"自動検出中":action,plan.stale?"粒界変更あり：再検出してください":plan.marks.length?(plan.verified?"目視確認済み":"暫定結果：粒界とマーカーを目視確認"):null,plan.raster?"原画像走査 "+plan.raster:null,m&&m.effective>0&&m.effective<50?"少数粒：追加視野を検討":null];
