@@ -4,7 +4,7 @@ use eframe::egui::{self,Color32,Pos2,Rect,Vec2,Sense,TextureHandle};
 use serde::{Deserialize,Serialize};
 use sha2::{Digest,Sha256};
 use std::sync::mpsc::{self,Sender,Receiver};
-use image::{DynamicImage,ImageFormat,RgbaImage,Rgba};
+use image::{DynamicImage,RgbaImage,Rgba};
 
 #[derive(Clone,Serialize,Deserialize)]
 struct Project {
@@ -249,9 +249,9 @@ impl eframe::App for App{
             if self.show_strokes&&!ctx.input(|i|i.key_down(egui::Key::H)){
                 for s in &p.strokes{let pen=egui::Stroke::new((s.width as f32*zoom).max(0.5),rgba(color(&s.color),s.opacity));for q in s.points.windows(2){let(a,b)=(screen(q[0]),screen(q[1]));if Rect::from_two_pos(a,b).expand(pen.width).intersects(rect){painter.line_segment([a,b],pen);}}}
             }
-            for q in self.draft.windows(2){painter.line_segment([screen(q[0]),screen(q[1])],egui::Stroke::new(2.,self.color));}
-            if let Some(last)=self.draft.last(){if let Some(pos)=response.hover_pos(){painter.line_segment([screen(*last),pos],egui::Stroke::new(1.,self.color));}}
-            if self.show_intercepts{for r in &self.rows{let(a,b)=if r.vertical{(Point{x:r.position,y:0.},Point{x:r.position,y:f64::from(p.height)})}else{(Point{x:0.,y:r.position},Point{x:f64::from(p.width),y:r.position})};painter.line_segment([screen(a),screen(b)],egui::Stroke::new(1.5,Color32::CYAN));for &h in &r.hits{let q=if r.vertical{Point{x:r.position,y:h}}else{Point{x:h,y:r.position}};painter.circle_filled(screen(q),3.,Color32::YELLOW);}}}
+            for q in self.draft.windows(2){painter.line_segment([screen(q[0]),screen(q[1])],egui::Stroke::new(2.0_f32,self.color));}
+            if let Some(last)=self.draft.last(){if let Some(pos)=response.hover_pos(){painter.line_segment([screen(*last),pos],egui::Stroke::new(1.0_f32,self.color));}}
+            if self.show_intercepts{for r in &self.rows{let(a,b)=if r.vertical{(Point{x:r.position,y:0.},Point{x:r.position,y:f64::from(p.height)})}else{(Point{x:0.,y:r.position},Point{x:f64::from(p.width),y:r.position})};painter.line_segment([screen(a),screen(b)],egui::Stroke::new(1.5_f32,Color32::CYAN));for &h in &r.hits{let q=if r.vertical{Point{x:r.position,y:h}}else{Point{x:h,y:r.position}};painter.circle_filled(screen(q),3.,Color32::YELLOW);}}}
             if self.show_marks{for m in &p.marks{painter.circle_filled(screen(Point{x:m.x,y:m.y}),4.,if m.edge{Color32::GOLD}else{Color32::GREEN});}}
             if response.clicked_by(egui::PointerButton::Primary){if let Some(pos)=response.interact_pointer_pos(){self.click(world(pos));}}
             if response.clicked_by(egui::PointerButton::Secondary)&&self.tool==Tool::Polyline{self.finish();}
