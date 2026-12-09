@@ -171,7 +171,7 @@ function formatMacro(v){const m=calibration?macroMIntercept(v):null;return m===n
 function updateMeasurement(){
  updatePlan();const enabled=!!source&&!loading;
  for(const id of ["calX","calY","applyCal","presetCal","clearCal","showMeasure","measureCsv","resetCounts","scalePick","scaleLength","scaleUnit","mergeTolerance"])$(id).disabled=!enabled;
- $("measureCsv").disabled=!enabled||resultExportBusy;$("autoCal").disabled=!enabled||!validCalibration(autoCalibration);$("scaleApply").disabled=!enabled||!scalePicking||scalePoints.length!==2;$("scaleCancel").disabled=!scalePicking;$("scaleStatus").textContent=scalePicking?(scalePoints.length===2?"選択距離 "+dist(scalePoints[0],scalePoints[1]).toFixed(2)+" px":"スケールバーの"+(scalePoints.length+1)+"点目をクリック"):"スケールバー校正（正方画素を仮定）";
+ for(const id of ["measureCsv","measureXlsx","measureAppend","measureXlsxFile"])$(id).disabled=!enabled||resultExportBusy;$("autoCal").disabled=!enabled||!validCalibration(autoCalibration);$("scaleApply").disabled=!enabled||!scalePicking||scalePoints.length!==2;$("scaleCancel").disabled=!scalePicking;$("scaleStatus").textContent=scalePicking?(scalePoints.length===2?"選択距離 "+dist(scalePoints[0],scalePoints[1]).toFixed(2)+" px":"スケールバーの"+(scalePoints.length+1)+"点目をクリック"):"スケールバー校正（正方画素を仮定）";
  $("calStatus").textContent=calibration?"校正: "+calibration.label+"（X "+calibration.x+" / Y "+calibration.y+" µm/px）":"未校正（pxのみ）";
  const sharedStatus=calibration?"校正済み：X "+Number(calibration.x.toPrecision(8))+" / Y "+Number(calibration.y.toPrecision(8))+" µm/px":"未校正（pxのみ・M値なし）";
  for(const id of ["measureCalStatus","planCalStatus"]){$(id).textContent=sharedStatus;$(id).title=$("calStatus").textContent}
@@ -213,6 +213,9 @@ $("resetCounts").onclick=()=>{resetCorrections();updateMeasurement();autosave();
 $("mergeTolerance").onchange=()=>{const raw=$("mergeTolerance").value.trim(),n=Number(raw);if(!raw||!Number.isFinite(n)||n<0||n>100){$("mergeTolerance").value=mergeTolerance;status("追加統合距離は0〜100 pxで指定してください");return}mergeTolerance=n;resetCorrections();updateMeasurement();autosave();draw()};
 for(let i=0;i<6;i++)$("count"+i).onchange=()=>{const s=$("count"+i).value.trim(),n=Number(s);if(s!==""&&(!Number.isFinite(n)||n<0)){status("補正交点数は0以上の数を入力してください");updateMeasurement();return}measureOverrides[i]=s===""?null:n;updateMeasurement();autosave()};
 $("measureCsv").onclick=()=>void exportResults("intercept");
+$("measureXlsx").onclick=()=>void exportResults("intercept","xlsx");
+$("measureAppend").onclick=()=>{$("measureXlsxFile").value="";$("measureXlsxFile").click()};
+$("measureXlsxFile").onchange=e=>{const f=e.target.files[0];e.target.value="";if(f)void exportResults("intercept","xlsx",f)};
 
 function macroMIntercept(um){return Number.isFinite(um)&&um>0?2*Math.log2(32000/um):null}
 function macroMArea(density){return Number.isFinite(density)&&density>0?1+Math.log2(density*25.4**2):null}
@@ -319,7 +322,7 @@ function updatePlan(){
  invalidatePlan();
  const enabled=!!source&&!loading&&!planBusy;
  for(const id of ["planShow","planAuto","planInside","planEdge","planRemove","planStop","planClear","planVerify","planCsv"])$(id).disabled=!enabled;
- $("planAuto").disabled=!enabled||!strokes.length;$("planRemove").disabled=!enabled||!plan.marks.length;$("planClear").disabled=!enabled||!plan.marks.length;$("planVerify").disabled=!enabled||!plan.marks.length||plan.stale;$("planCsv").disabled=!enabled||!plan.marks.length||plan.stale||resultExportBusy;$("planStop").disabled=!planMode;
+ $("planAuto").disabled=!enabled||!strokes.length;$("planRemove").disabled=!enabled||!plan.marks.length;$("planClear").disabled=!enabled||!plan.marks.length;$("planVerify").disabled=!enabled||!plan.marks.length||plan.stale;for(const id of ["planCsv","planXlsx","planAppend","planXlsxFile"])$(id).disabled=!enabled||!plan.marks.length||plan.stale||resultExportBusy;$("planStop").disabled=!planMode;
  $("planShow").checked=plan.visible;
  for(const [id,mode] of [["planInside","inside"],["planEdge","edge"],["planRemove","remove"]])$(id).classList.toggle("active",planMode===mode);
  const m=source?planMetrics(source.width,source.height,plan.marks,calibration):null,unit=calibration?"µm":"px",fmt=v=>v===null?"—":v.toLocaleString("ja-JP",{maximumFractionDigits:3});
@@ -376,6 +379,9 @@ $("planClear").onclick=()=>{if(!plan.marks.length||window.confirm("求積法の�
 $("planAuto").onclick=()=>void autoPlan();
 $("planVerify").onclick=()=>{if(plan.marks.length&&!plan.stale){plan.verified=true;stopPlanMode();planChanged()}};
 $("planCsv").onclick=()=>void exportResults("plan");
+$("planXlsx").onclick=()=>void exportResults("plan","xlsx");
+$("planAppend").onclick=()=>{$("planXlsxFile").value="";$("planXlsxFile").click()};
+$("planXlsxFile").onchange=e=>{const f=e.target.files[0];e.target.value="";if(f)void exportResults("plan","xlsx",f)};
 
 const style=()=>({color:$("color").value,width:clamp(Number($("width").value)||1,1,100),opacity:clamp(Number($("strokeAlpha").value)/100,0,1)});
 const point=e=>{const r=canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top}};
@@ -710,18 +716,242 @@ async function resultImage(src,trace,mode,rows,marks){
  const blob=await new Promise((resolve,reject)=>c.toBlob(b=>b?resolve(b):reject(Error("JPEGエンコード失敗")),"image/jpeg",.95));
  return {blob,width:c.width,height:c.height};
 }
-async function exportResults(mode){
+
+/* XLSX report writer. Append at the package level rather than round-tripping
+   the existing workbook through a cell-model library. Untouched parts are kept. */
+const XLSX_NS={s:"http://schemas.openxmlformats.org/spreadsheetml/2006/main",r:"http://schemas.openxmlformats.org/officeDocument/2006/relationships",p:"http://schemas.openxmlformats.org/package/2006/relationships",ct:"http://schemas.openxmlformats.org/package/2006/content-types",xdr:"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing",a:"http://schemas.openxmlformats.org/drawingml/2006/main"};
+const XLSX_MIME="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const XLSX_ROW_LIMIT=1048576;
+function xlsxXml(s){
+ if(/<!DOCTYPE/i.test(s))throw Error("DOCTYPE付きXMLには対応していません");
+ const d=new DOMParser().parseFromString(s,"application/xml");
+ if(d.getElementsByTagName("parsererror").length)throw Error("XLSXのXMLを読み取れません");
+ return d;
+}
+function xlsxChildren(n,name){return Array.from(n?.children??[]).filter(e=>e.localName===name)}
+function xlsxChild(n,name){return xlsxChildren(n,name)[0]??null}
+function xlsxEl(doc,ns,name,attrs={},value){
+ const e=doc.createElementNS(ns,name);
+ for(const [k,v] of Object.entries(attrs))e.setAttribute(k,String(v));
+ if(value!==undefined)e.textContent=String(value);
+ return e;
+}
+function xlsxSerialize(d){return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+new XMLSerializer().serializeToString(d.documentElement)}
+function xlsxCol(n){let s="";for(;n>0;n=Math.floor((n-1)/26))s=String.fromCharCode(65+(n-1)%26)+s;return s}
+function xlsxRefRow(s){return Number(String(s??"").match(/\$?(\d+)$/)?.[1]??0)}
+function xlsxResolve(base,target){
+ if(!target||/^[a-z][a-z0-9+.-]*:/i.test(target)||target.includes("\\")||target.includes("?")||target.includes("#"))throw Error("未対応のXLSX内部参照");
+ const parts=(target.startsWith("/")?target.slice(1):base.slice(0,base.lastIndexOf("/")+1)+target).split("/"),out=[];
+ for(const p of parts){if(!p||p===".")continue;if(p===".."){if(!out.length)throw Error("不正なXLSX内部参照");out.pop()}else out.push(p)}
+ return out.join("/");
+}
+function xlsxRelsPath(part){const i=part.lastIndexOf("/");return part.slice(0,i+1)+"_rels/"+part.slice(i+1)+".rels"}
+function xlsxFindRel(doc,id){return xlsxChildren(doc.documentElement,"Relationship").find(e=>e.getAttribute("Id")===id)}
+function xlsxAddRel(doc,type,target){
+ const root=doc.documentElement,ids=new Set(xlsxChildren(root,"Relationship").map(e=>e.getAttribute("Id")));
+ let n=1;while(ids.has("rId"+n))n++;
+ const id="rId"+n;root.append(xlsxEl(doc,XLSX_NS.p,"Relationship",{Id:id,Type:XLSX_NS.r+"/"+type,Target:target}));return id;
+}
+function xlsxNewRels(){return xlsxXml('<Relationships xmlns="'+XLSX_NS.p+'"/>')}
+function xlsxOverride(ct,part,type){
+ const root=ct.documentElement,name="/"+part;
+ if(!xlsxChildren(root,"Override").some(e=>e.getAttribute("PartName")===name))root.append(xlsxEl(ct,XLSX_NS.ct,"Override",{PartName:name,ContentType:type}));
+}
+function xlsxDefault(ct,ext,type){
+ const root=ct.documentElement,old=xlsxChildren(root,"Default").find(e=>e.getAttribute("Extension").toLowerCase()===ext);
+ if(old&&old.getAttribute("ContentType")!==type)throw Error("画像のコンテンツ型が競合しています");
+ if(!old)root.insertBefore(xlsxEl(ct,XLSX_NS.ct,"Default",{Extension:ext,ContentType:type}),xlsxChild(root,"Override"));
+}
+function xlsxUniquePart(zip,prefix,suffix){let i=1;while(zip.file(prefix+i+suffix)||zip.file(xlsxRelsPath(prefix+i+suffix)))i++;return prefix+i+suffix}
+async function xlsxReadXml(zip,path,optional=false){
+ const f=zip.file(path);if(!f){if(optional)return null;throw Error("XLSX部品がありません: "+path)}
+ return xlsxXml(await f.async("string"));
+}
+function xlsxNewStyles(){
+ return xlsxXml('<styleSheet xmlns="'+XLSX_NS.s+'"><fonts count="1"><font><sz val="11"/><name val="Yu Gothic"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>');
+}
+function xlsxAddStyles(d){
+ const s=XLSX_NS.s,root=d.documentElement;
+ if(root.namespaceURI!==s)throw Error("Strict XLSXには対応していません");
+ function elem(name,attrs={},value){return xlsxEl(d,s,name,attrs,value)}
+ function add(group,name,node){const g=xlsxChild(root,group);if(!g)throw Error("未対応のスタイル構造: "+group);const i=xlsxChildren(g,name).length;g.append(node);g.setAttribute("count",String(i+1));return i}
+ let fmts=xlsxChild(root,"numFmts");
+ if(!fmts){fmts=elem("numFmts",{count:0});root.insertBefore(fmts,xlsxChild(root,"fonts"))}
+ let fmt=xlsxChildren(fmts,"numFmt").find(e=>e.getAttribute("formatCode")==="0.0");
+ if(!fmt){const used=new Set(xlsxChildren(fmts,"numFmt").map(e=>Number(e.getAttribute("numFmtId"))));let id=164;while(used.has(id))id++;fmt=elem("numFmt",{numFmtId:id,formatCode:"0.0"});fmts.append(fmt);fmts.setAttribute("count",String(xlsxChildren(fmts,"numFmt").length))}
+ const one=Number(fmt.getAttribute("numFmtId"));
+ function font(bold,color,size=11){const e=elem("font");if(bold)e.append(elem("b"));e.append(elem("sz",{val:size}),elem("color",{rgb:color}),elem("name",{val:"Yu Gothic"}));return add("fonts","font",e)}
+ function fill(color){const e=elem("fill"),p=elem("patternFill",{patternType:"solid"});p.append(elem("fgColor",{rgb:color}),elem("bgColor",{indexed:64}));e.append(p);return add("fills","fill",e)}
+ const normal=font(false,"FF202830"),bold=font(true,"FF202830"),white=font(true,"FFFFFFFF"),titleFont=font(true,"FF20354C",12);
+ const headFill=fill("FF35536C"),totalFill=fill("FFE3EDF5");
+ const border=elem("border");
+ for(const n of ["left","right","top","bottom"]){const e=elem(n,{style:"thin"});e.append(elem("color",{rgb:"FFD5DEE7"}));border.append(e)}border.append(elem("diagonal"));
+ const borderId=add("borders","border",border);
+ function xf(num,fontId,fillId,withBorder=true,wrap=false){
+  const e=elem("xf",{numFmtId:num,fontId,fillId,borderId:withBorder?borderId:0,xfId:0,applyNumberFormat:1,applyFont:1,applyFill:1,applyBorder:1,applyAlignment:1});
+  e.append(elem("alignment",{vertical:"center",wrapText:wrap?1:0}));return add("cellXfs","xf",e)
+ }
+ return {title:xf(0,titleFont,0,false),header:xf(0,white,headFill,true,true),normal:[xf(0,normal,0),xf(one,normal,0),xf(2,normal,0)],total:[xf(0,bold,totalFill),xf(one,bold,totalFill),xf(2,bold,totalFill)]};
+}
+function xlsxRowHeight(sheet,row){
+ const data=xlsxChild(sheet.documentElement,"sheetData"),r=xlsxChildren(data,"row").find(e=>Number(e.getAttribute("r"))===row+1);
+ if(r?.getAttribute("hidden")==="1")return 0;
+ const h=Number(r?.getAttribute("ht")||xlsxChild(sheet.documentElement,"sheetFormatPr")?.getAttribute("defaultRowHeight")||15);
+ return Number.isFinite(h)&&h>0?h*12700:190500;
+}
+function xlsxEndAt(sheet,row,emu){
+ if(!Number.isInteger(row)||row<0||row>=XLSX_ROW_LIMIT||!Number.isFinite(emu)||emu<0)throw Error("画像位置を確認できません");
+ // Convert DrawingML extent to bottom row using actual row heights.
+ const root=sheet.documentElement,data=xlsxChild(root,"sheetData"),map=new Map(xlsxChildren(data,"row").map(e=>[Number(e.getAttribute("r"))-1,e]));
+ const defaultHeight=Number(xlsxChild(root,"sheetFormatPr")?.getAttribute("defaultRowHeight")||15)*12700;
+ for(let i=row;i<XLSX_ROW_LIMIT;i++){const r=map.get(i),h=r?.getAttribute("hidden")==="1"?0:Number(r?.getAttribute("ht")||0)*12700||defaultHeight;if(!Number.isFinite(h)||h<0)throw Error("不正な行高");emu-=h;if(emu<=0)return i+1}
+ throw Error("画像がシートの行上限を超えています");
+}
+function xlsxBottom(sheet,drawing){
+ const root=sheet.documentElement,data=xlsxChild(root,"sheetData");
+ let last=0;
+ for(const row of xlsxChildren(data,"row"))last=Math.max(last,Number(row.getAttribute("r")||0));
+ for(const merge of xlsxChildren(xlsxChild(root,"mergeCells"),"mergeCell"))last=Math.max(last,xlsxRefRow(merge.getAttribute("ref")));
+ if(drawing)for(const anchor of Array.from(drawing.documentElement.children)){
+  const type=anchor.localName;if(!["oneCellAnchor","twoCellAnchor","absoluteAnchor"].includes(type))continue;
+  const from=xlsxChild(anchor,"from"),to=xlsxChild(anchor,"to"),ext=xlsxChild(anchor,"ext"),pos=xlsxChild(anchor,"pos");
+  if(type==="twoCellAnchor"&&to)last=Math.max(last,Number(xlsxChild(to,"row").textContent)+1);
+  else if(type==="oneCellAnchor"&&from&&ext)last=Math.max(last,xlsxEndAt(sheet,Number(xlsxChild(from,"row").textContent),Number(xlsxChild(from,"rowOff")?.textContent||0)+Number(ext.getAttribute("cy"))));
+  else if(type==="absoluteAnchor"&&pos&&ext)last=Math.max(last,xlsxEndAt(sheet,0,Number(pos.getAttribute("y"))+Number(ext.getAttribute("cy"))));
+  else throw Error("既存画像の位置を安全に判定できません");
+ }
+ if(!Number.isSafeInteger(last)||last<0||last>=XLSX_ROW_LIMIT)throw Error("追記先の行位置が不正です");
+ return last;
+}
+function xlsxNewSheet(data){
+ const d=xlsxXml('<worksheet xmlns="'+XLSX_NS.s+'" xmlns:r="'+XLSX_NS.r+'"><dimension ref="A1"/><sheetViews><sheetView workbookViewId="0" zoomScale="70"/></sheetViews><sheetFormatPr defaultRowHeight="18.75"/><cols/><sheetData/></worksheet>');
+ const cols=xlsxChild(d.documentElement,"cols");
+ const widths=data[0].length===17?[14,18,18,18,27,18,18,20,23,23,36,20,18,32,16,20,20]:[16,23,18,18,27,22,24,18,18,23,23,36,18,18,24,18,22,30,20,20];
+ for(let i=0;i<data[0].length;i++)cols.append(xlsxEl(d,XLSX_NS.s,"col",{min:i+1,max:i+1,width:widths[i]??18,customWidth:1}));
+ return d;
+}
+function xlsxWriteBlock(sheet,data,styles,start,title){
+ const s=XLSX_NS.s,root=sheet.documentElement,sd=xlsxChild(root,"sheetData");if(!sd)throw Error("追記先にsheetDataがありません");
+ function addRow(r,values,kind){
+  const row=xlsxEl(sheet,s,"row",{r,ht:kind==="header"?32:kind==="title"?23:18.75,customHeight:1});
+  values.forEach((v,i)=>{
+   if(v===null||v===undefined||v==="")return;
+   const total=kind==="total",formats=total?styles.total:styles.normal;
+   const header=data[0][i]??"",numberFormat=typeof v==="number"?(i===3?2:i===4||i===1?1:header.startsWith("平均粒面積")||header.startsWith("粒数密度")?2:0):0;
+   const style=kind==="title"?styles.title:kind==="header"?styles.header:formats[numberFormat];
+   const cell=xlsxEl(sheet,s,"c",{r:xlsxCol(i+1)+r,s:style});
+   if(typeof v==="number"){if(!Number.isFinite(v))return;cell.append(xlsxEl(sheet,s,"v",{},v))}
+   else{cell.setAttribute("t","inlineStr");const is=xlsxEl(sheet,s,"is"),t=xlsxEl(sheet,s,"t",{},String(v));t.setAttributeNS("http://www.w3.org/XML/1998/namespace","xml:space","preserve");is.append(t);cell.append(is)}
+   row.append(cell);
+  });sd.append(row);
+ }
+ addRow(start,[title],"title");addRow(start+1,data[0],"header");
+ for(let i=1;i<data.length;i++)addRow(start+1+i,data[i],data[i][0]==="全体平均"||data.length===2?"total":"normal");
+ const last=start+data.length;
+ let dim=xlsxChild(root,"dimension");if(!dim){dim=xlsxEl(sheet,s,"dimension");root.insertBefore(dim,xlsxChild(root,"sheetViews")||xlsxChild(root,"sheetFormatPr")||sd)}
+ const old=dim.getAttribute("ref")||"A1",end=old.split(":").at(-1),oldCol=end.match(/^[A-Z]+/)?.[0]||"A";
+ const colNum=c=>Array.from(c).reduce((n,ch)=>n*26+ch.charCodeAt(0)-64,0);
+ dim.setAttribute("ref",(old.split(":")[0]||"A1")+":"+xlsxCol(Math.max(data[0].length,colNum(oldCol)))+Math.max(last,xlsxRefRow(end)));
+ return last;
+}
+function xlsxAppendPicture(drawing,id,relId,row,jpg,title){
+ const d=drawing,x=XLSX_NS.xdr,a=XLSX_NS.a;
+ const width=530,height=width*jpg.height/jpg.width,cx=Math.round(width*9525),cy=Math.round(height*9525);
+ const el=(ns,n,attrs={},v)=>xlsxEl(d,ns,n,attrs,v);
+ const anchor=el(x,"xdr:oneCellAnchor"),from=el(x,"xdr:from");
+ from.append(el(x,"xdr:col",{},2),el(x,"xdr:colOff",{},0),el(x,"xdr:row",{},row),el(x,"xdr:rowOff",{},0));
+ const pic=el(x,"xdr:pic"),nv=el(x,"xdr:nvPicPr"),nvPic=el(x,"xdr:cNvPicPr");
+ nvPic.append(el(a,"a:picLocks",{noChangeAspect:1}));nv.append(el(x,"xdr:cNvPr",{id,name:title+" 測定画像"}),nvPic);
+ const fill=el(x,"xdr:blipFill"),blip=el(a,"a:blip");blip.setAttributeNS(XLSX_NS.r,"r:embed",relId);
+ const stretch=el(a,"a:stretch");stretch.append(el(a,"a:fillRect"));fill.append(blip,stretch);
+ const sp=el(x,"xdr:spPr"),xf=el(a,"a:xfrm"),geom=el(a,"a:prstGeom",{prst:"rect"});
+ xf.append(el(a,"a:off",{x:0,y:0}),el(a,"a:ext",{cx,cy}));geom.append(el(a,"a:avLst"));sp.append(xf,geom);
+ pic.append(nv,fill,sp);anchor.append(from,el(x,"xdr:ext",{cx,cy}),pic,el(x,"xdr:clientData"));d.documentElement.append(anchor);
+ return cy;
+}
+async function makeReportXlsx(data,jpg,title,existing=null){
+ if(!globalThis.JSZip)throw Error("XLSXライブラリを読み込めません");
+ if(existing&&existing.size>100*1024*1024)throw Error("既存XLSXは100MB以下にしてください");
+ const zip=existing?await globalThis.JSZip.loadAsync(await existing.arrayBuffer()):new globalThis.JSZip();
+ const s=XLSX_NS.s,r=XLSX_NS.r,ctns=XLSX_NS.ct;
+ let ct,wb,wbRels,sheet,sheetPart,stylePart,styles,sheetRels,drawing,drawingPart,drawingRels;
+ const wbPart="xl/workbook.xml",wbRelPart=xlsxRelsPath(wbPart);
+ if(existing){
+  if(Object.keys(zip.files).some(n=>/^_xmlsignatures\/|vbaProject\.bin$/i.test(n)))throw Error("署名付き・マクロ付きブックは追記対象外です");
+  ct=await xlsxReadXml(zip,"[Content_Types].xml");wb=await xlsxReadXml(zip,wbPart);wbRels=await xlsxReadXml(zip,wbRelPart);
+  if(wb.documentElement.namespaceURI!==s)throw Error("Strict XLSXには対応していません");
+  if(xlsxChild(wb.documentElement,"workbookProtection"))throw Error("保護されたブックには追記できません");
+  const sheets=xlsxChildren(xlsxChild(wb.documentElement,"sheets"),"sheet"),active=Number(xlsxChild(xlsxChild(wb.documentElement,"bookViews"),"workbookView")?.getAttribute("activeTab")||0);
+  const chosen=sheets[active]?.getAttribute("state")&&sheets[active]?.getAttribute("state")!=="visible"?sheets.find(e=>!e.getAttribute("state")||e.getAttribute("state")==="visible"):sheets[active]||sheets[0];
+  if(!chosen)throw Error("追記できるシートがありません");
+  const sr=xlsxFindRel(wbRels,chosen.getAttributeNS(r,"id"));
+  if(!sr||sr.getAttribute("Type")!==r+"/worksheet"||sr.getAttribute("TargetMode")==="External")throw Error("選択中のシートが通常のワークシートではありません");
+  sheetPart=xlsxResolve(wbPart,sr.getAttribute("Target"));sheet=await xlsxReadXml(zip,sheetPart);
+  if(xlsxChild(sheet.documentElement,"sheetProtection"))throw Error("保護されたシートには追記できません");
+  const rel=xlsxChildren(wbRels.documentElement,"Relationship").find(e=>e.getAttribute("Type")===r+"/styles");
+  if(!rel)throw Error("既存ブックのスタイル情報がありません");
+  stylePart=xlsxResolve(wbPart,rel.getAttribute("Target"));styles=await xlsxReadXml(zip,stylePart);
+ }else{
+  ct=xlsxXml('<Types xmlns="'+ctns+'"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>');
+  wb=xlsxXml('<workbook xmlns="'+s+'" xmlns:r="'+r+'"><bookViews><workbookView/></bookViews><sheets><sheet name="測定結果" sheetId="1" r:id="rId1"/></sheets></workbook>');
+  wbRels=xlsxNewRels();xlsxAddRel(wbRels,"worksheet","worksheets/sheet1.xml");xlsxAddRel(wbRels,"styles","styles.xml");
+  sheetPart="xl/worksheets/sheet1.xml";sheet=xlsxNewSheet(data);stylePart="xl/styles.xml";styles=xlsxNewStyles();
+  const rootRels=xlsxNewRels();xlsxAddRel(rootRels,"officeDocument",wbPart);zip.file("_rels/.rels",xlsxSerialize(rootRels));zip.file(wbPart,xlsxSerialize(wb));zip.file(wbRelPart,xlsxSerialize(wbRels));
+  xlsxOverride(ct,wbPart,"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml");
+  xlsxOverride(ct,sheetPart,"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml");
+  xlsxOverride(ct,stylePart,"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml");
+ }
+ const relPart=xlsxRelsPath(sheetPart);
+ sheetRels=await xlsxReadXml(zip,relPart,true)||xlsxNewRels();
+ const oldDrawing=xlsxChild(sheet.documentElement,"drawing");
+ if(oldDrawing){
+  const link=xlsxFindRel(sheetRels,oldDrawing.getAttributeNS(r,"id"));
+  if(!link||link.getAttribute("Type")!==r+"/drawing"||link.getAttribute("TargetMode")==="External")throw Error("既存描画の参照が不正です");
+  drawingPart=xlsxResolve(sheetPart,link.getAttribute("Target"));drawing=await xlsxReadXml(zip,drawingPart);
+  drawingRels=await xlsxReadXml(zip,xlsxRelsPath(drawingPart));
+ }else{
+  drawingPart=xlsxUniquePart(zip,"xl/drawings/drawing",".xml");
+  drawing=xlsxXml('<xdr:wsDr xmlns:xdr="'+XLSX_NS.xdr+'" xmlns:a="'+XLSX_NS.a+'" xmlns:r="'+r+'"/>');drawingRels=xlsxNewRels();
+  const id=xlsxAddRel(sheetRels,"drawing","/"+drawingPart);
+  const node=xlsxEl(sheet,s,"drawing");node.setAttributeNS(r,"r:id",id);
+  const after=new Set(["legacyDrawing","legacyDrawingHF","picture","oleObjects","controls","webPublishItems","tableParts","extLst"]);
+  sheet.documentElement.insertBefore(node,Array.from(sheet.documentElement.children).find(e=>after.has(e.localName))||null);
+  xlsxOverride(ct,drawingPart,"application/vnd.openxmlformats-officedocument.drawing+xml");
+ }
+ if(drawing.documentElement.namespaceURI!==XLSX_NS.xdr)throw Error("未対応の描画形式です");
+ const bottom=xlsxBottom(sheet,drawing),start=bottom?bottom+2:1;
+ if(start+data.length+100>=XLSX_ROW_LIMIT)throw Error("追記先の空き行が不足しています");
+ const styleIds=xlsxAddStyles(styles),last=xlsxWriteBlock(sheet,data,styleIds,start,title);
+ const imagePart=xlsxUniquePart(zip,"xl/media/graintracer-image",".jpeg");
+ xlsxDefault(ct,"jpeg","image/jpeg");
+ zip.file(imagePart,await jpg.blob.arrayBuffer());
+ const imageId=xlsxAddRel(drawingRels,"image","/"+imagePart);
+ const nextId=1+Math.max(0,...Array.from(drawing.getElementsByTagNameNS(XLSX_NS.xdr,"cNvPr")).map(e=>Number(e.getAttribute("id"))||0));
+ const cy=xlsxAppendPicture(drawing,nextId,imageId,last,jpg,title);
+ xlsxEndAt(sheet,last,cy); // check the picture fits on the sheet
+ for(const [part,doc] of [["[Content_Types].xml",ct],[sheetPart,sheet],[relPart,sheetRels],[stylePart,styles],[drawingPart,drawing],[xlsxRelsPath(drawingPart),drawingRels]])zip.file(part,xlsxSerialize(doc));
+ return zip.generateAsync({type:"blob",mimeType:XLSX_MIME,compression:"DEFLATE",compressionOptions:{level:3}});
+}
+
+async function exportResults(mode,format="csv",existing=null){
  if(!source||loading||resultExportBusy||mode==="plan"&&(plan.stale||!plan.marks.length))return;
- if(!calibration&&!window.confirm("未校正です。px単位でCSVとJPGを出力しますか？ ASTM粒度番号参考値は算出されません。"))return;
+ if(!calibration&&!window.confirm("未校正です。px単位で"+(format==="csv"?"CSV":"XLSX")+"とJPGを出力しますか？ ASTM粒度番号参考値は算出されません。"))return;
  const src=source,trace=strokes,cal=calibration?{...calibration}:null,extra=mergeTolerance,rows=measurementRows(),marks=plan.marks.slice(),meta={...plan};
- resultExportBusy=true;loading=true;controls();status("測定結果のCSV・JPGを作成中…");
+ resultExportBusy=true;loading=true;controls();status("測定結果の"+(format==="csv"?"CSV":"XLSX")+"・JPGを作成中…");
  try{
   const jpg=await resultImage(src,trace,mode,rows,marks);
   const data=mode==="intercept"?interceptCsvRows(rows,cal,extra,jpg):planCsvRows(src,marks,cal,meta,jpg);
   const filename=resultStem(src);
-  download(new Blob([csvText(data)],{type:"text/csv;charset=utf-8"}),".csv",filename+".csv");
+  if(format==="csv")download(new Blob([csvText(data)],{type:"text/csv;charset=utf-8"}),".csv",filename+".csv");
+  else{
+   status("Excelファイルを作成中…");
+   const title=(src.vsiName||src.name).replace(/\.[^.]+$/,"");
+   const book=await makeReportXlsx(data,jpg,title,existing);
+   const name=existing?existing.name.replace(/\.xlsx$/i,"").replace(/_追記$/,"")+"_追記.xlsx":filename+".xlsx";
+   download(book,".xlsx",name);
+  }
   download(jpg.blob,".jpg",filename+".jpg");
-  status("CSV・JPGのダウンロードを開始しました。ブラウザの複数ファイル許可をご確認ください");
+  status((format==="csv"?"CSV":"XLSX")+"・JPGのダウンロードを開始しました。ブラウザの複数ファイル許可をご確認ください");
  }catch(e){status("測定結果出力失敗: "+e.message)}
  finally{resultExportBusy=false;loading=false;controls()}
 }

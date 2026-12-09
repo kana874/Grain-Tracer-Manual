@@ -24,6 +24,6 @@ function build(read){
  if(/^\s*(import|export)\s/m.test(out)||out.includes("import.meta.url"))throw Error("Unresolved app module");
  const template=read("src/index.template.html");
  if(!template.includes("<!-- APP_BUNDLE -->"))throw Error("Template marker missing");
- return template.replace("<!-- APP_BUNDLE -->",()=>"<script>\n"+out.replace(/<\/script/gi,"<\\/script")+"\n</script>");
+ return template.replace("<!-- APP_BUNDLE -->",()=>"<script>\n"+read("src/vendor/jszip.min.js").replace(/<\/script/gi,"<\\/script")+"\n</script>\n<script>\n"+out.replace(/<\/script/gi,"<\\/script")+"\n</script>");
 }
 writeFileSync(resolve(root,"index.html"),build(read));
