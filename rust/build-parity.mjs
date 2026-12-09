@@ -50,6 +50,16 @@ replaceRange("function planComponents(","function newPlan(",`function runRustPla
 }`);
 replaceUnique('const marks=planComponents(trace,src.width,src.height,n=>status("求積法 原画像走査 "+Math.round(n*100)+"%"));','const marks=await runRustPlan(trace,src.width,src.height,n=>status("求積法 原画像走査 "+Math.round(n*100)+"%"));');
 replaceRange("function segmentDistance(","function updateStrokeEditControls(",`function segmentDistance(p,a,b){return rust.segment_distance(p.x,p.y,a.x,a.y,b.x,b.y)}`);
+replaceRange("async function parseBmpHeader(","function computePreviewSize(",`async function parseBmpHeader(file){
+ if(!(file instanceof Blob))throw new BmpError("BMPファイルを読み込めません。");
+ try{return JSON.parse(rust.parse_bmp_header(new Uint8Array(await file.slice(0,Math.min(file.size,256)).arrayBuffer()),file.size))}
+ catch(e){throw new BmpError(String(e?.message||e))}
+}`);
+replaceRange("  const xMap = new Uint32Array(target.width);","  // Only rows represented", "");
+replaceRange("    let out = ty * target.width * 4;","    if (ty % 20",`    rust.sample_image_row(row,rgba.subarray(ty*target.width*4,(ty+1)*target.width*4),header.width,header.bytesPerPixel,0);`);
+replaceRange("    for(let tx=0;tx<target.width;tx++){","    if(ty%32",`    rust.sample_image_row(row,rgba.subarray(ty*target.width*4,(ty+1)*target.width*4),w,header.bytesPerPixel,0);`);
+replaceRange("  for(let i=0;i<p.width;i++){","  if(j%32",`  const begin=(sy-cacheStart)*h.rowBytes+x*h.channels;
+  rust.sample_image_row(cache.subarray(begin,begin+w*h.channels),out.data.subarray(j*p.width*4,(j+1)*p.width*4),w,h.channels,h.channels===3?1:h.photo===0?3:2);`);
 if(html.slice(0,html.indexOf('<script type="module">'))!==legacy.slice(0,legacy.indexOf(marker)))throw Error("Unexpected UI/template modification");
 mkdirSync(dist,{recursive:true});
 writeFileSync(resolve(dist,"index.html"),html);
