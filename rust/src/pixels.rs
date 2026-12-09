@@ -25,7 +25,7 @@ pub fn adjust(data:&mut [u8],w:u32,h:u32,b:f64,c:f64,s:f64,k:f64)->Result<(),&'s
     }Ok(())
 }
 #[derive(Serialize)]
-pub struct Suggestion{name:&'static str,hex:&'static str,score:f64}
+pub struct Suggestion{pub name:&'static str,pub hex:&'static str,pub score:f64}
 fn features(rgb:[u8;3],linear:&[f64;256])->[f64;4]{
     let [r,g,b]=rgb.map(|c|linear[c as usize]);
     let l=(0.4122214708*r+0.5363325363*g+0.0514459929*b).cbrt();
