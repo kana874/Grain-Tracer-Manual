@@ -1,0 +1,12 @@
+[package]
+name = "graintracer-rust-desktop"
+version = "0.2.20-alpha"
+edition = "2021"
+
+[dependencies]
+tiny_http = "0.12"
+include_dir = "0.7"
+webbrowser = "1"
+
+[profile.release]
+lto = "thin"
