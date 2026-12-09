@@ -2,11 +2,12 @@ use serde::Serialize;
 
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
+#[derive(Clone,Debug)]
 pub struct BmpHeader {
-    width:u32,height:u32,signed_height:i32,top_down:bool,bit_depth:u16,
-    bytes_per_pixel:u16,compression:u32,compression_name:&'static str,
-    pixel_offset:u32,row_stride:u64,dib_size:u32,declared_file_size:u32,
-    actual_file_size:u64,expected_pixel_bytes:u64,
+    pub width:u32,pub height:u32,pub signed_height:i32,pub top_down:bool,pub bit_depth:u16,
+    pub bytes_per_pixel:u16,pub compression:u32,pub compression_name:&'static str,
+    pub pixel_offset:u32,pub row_stride:u64,pub dib_size:u32,pub declared_file_size:u32,
+    pub actual_file_size:u64,pub expected_pixel_bytes:u64,
 }
 pub fn bmp_header(b:&[u8],file_size:u64)->Result<BmpHeader,String>{
     if b.len()<54{return Err("BMPヘッダーが短すぎます。".into());}
