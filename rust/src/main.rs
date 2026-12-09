@@ -1,3 +1,4 @@
+#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 use graintracer_rust::{measure,pixels,report};
 use measure::{Point,Stroke,Mark,Intercept};
 use eframe::egui::{self,Color32,Pos2,Rect,Vec2,Sense,TextureHandle};
@@ -270,7 +271,7 @@ impl eframe::App for App{
         if ctx.input(|i|i.modifiers.command&&i.key_pressed(egui::Key::S)){self.export(ctx,"json",false);}
         if ctx.input(|i|i.modifiers.command&&i.key_pressed(egui::Key::F1)){self.collapsed=!self.collapsed;}
         if !ctx.wants_keyboard_input(){for(k,t)in [(egui::Key::B,Tool::Free),(egui::Key::P,Tool::Polyline),(egui::Key::L,Tool::Line),(egui::Key::E,Tool::Erase),(egui::Key::M,Tool::Pan),(egui::Key::S,Tool::Select)]{if ctx.input(|i|!i.modifiers.command&&i.key_pressed(k)){self.choose_tool(t);}}}
-        egui::TopBottomPanel::top("ribbon").show(ctx,|ui|{
+        egui::TopBottomPanel::top("ribbon").frame(egui::Frame::new().fill(Color32::from_rgb(32,40,51)).inner_margin(egui::Margin::symmetric(8,4))).show(ctx,|ui|{
             ui.horizontal(|ui|{
                 ui.strong("GrainTracer Manual");ui.small("Rust native alpha");
                 if ui.button("保存").clicked(){self.export(ctx,"json",false);}
@@ -334,7 +335,7 @@ impl eframe::App for App{
             }
             });
         });
-        egui::TopBottomPanel::bottom("status").show(ctx,|ui|{ui.label(&self.status);if let Some(p)=&self.p{ui.label(format!("{} × {} px | {} strokes | {:.0}% | {}",p.width,p.height,p.strokes.len(),self.zoom*100.,if p.calibration.is_some(){"校正済み"}else{"未校正 (px)"}));}});
+        egui::TopBottomPanel::bottom("status").frame(egui::Frame::new().fill(Color32::from_rgb(32,40,51)).inner_margin(egui::Margin::symmetric(8,4))).show(ctx,|ui|{ui.label(&self.status);if let Some(p)=&self.p{ui.label(format!("{} × {} px | {} strokes | {:.0}% | {}",p.width,p.height,p.strokes.len(),self.zoom*100.,if p.calibration.is_some(){"校正済み"}else{"未校正 (px)"}));}});
         egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(16,20,26))).show(ctx,|ui|{
             let (rect,response)=ui.allocate_exact_size(ui.available_size().max(Vec2::splat(1.)),Sense::click_and_drag());
             let Some(p)=&self.p else{ui.painter().text(rect.center(),egui::Align2::CENTER_CENTER,"画像ファイルを開いてください\n元画像は変更されません",egui::FontId::proportional(14.),Color32::from_rgb(170,185,201));return;};let (w,h)=(p.width as f32,p.height as f32);
@@ -363,9 +364,10 @@ impl eframe::App for App{
     }
 }
 #[cfg(not(target_arch="wasm32"))]
-fn main()->eframe::Result<()>{
+fn run_app()->eframe::Result<()>{
     let options=eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1280.0,900.0]).with_min_inner_size([760.0,500.0]),..Default::default()};
     eframe::run_native("GrainTracer Manual — Rust",options,Box::new(|cc|{
+        cc.egui_ctx.set_theme(egui::Theme::Dark);
         let mut style=(*cc.egui_ctx.style()).clone();let mut visuals=egui::Visuals::dark();
         visuals.panel_fill=Color32::from_rgb(32,40,51);visuals.window_fill=Color32::from_rgb(21,26,33);
         visuals.extreme_bg_color=Color32::from_rgb(16,20,26);
@@ -384,6 +386,12 @@ fn main()->eframe::Result<()>{
         }
         Ok(Box::new(App::new()))
     }))
+}
+#[cfg(not(target_arch="wasm32"))]
+fn main(){
+    if let Err(e)=run_app(){
+        rfd::MessageDialog::new().set_title("GrainTracer Manual 起動エラー").set_description(e.to_string()).set_level(rfd::MessageLevel::Error).show();
+    }
 }
 #[cfg(target_arch="wasm32")]
 fn main(){
