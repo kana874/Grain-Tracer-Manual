@@ -1,4 +1,4 @@
-name: Rust parity build
+name: Rust native and browser build
 on:
   push:
     branches: [rust-rewrite]
@@ -38,7 +38,6 @@ jobs:
           name: graintracer-rust-web
           path: rust/dist
   windows:
-    needs: web
     runs-on: windows-latest
     defaults:
       run:
@@ -48,16 +47,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            rust
-            rust/desktop
+          workspaces: rust
       - run: cargo test
-      - uses: actions/download-artifact@v4
-        with:
-          name: graintracer-rust-web
-          path: rust/dist
-      - run: cargo build --manifest-path desktop/Cargo.toml --release
+      - run: cargo build --release --bin graintracer-rust
       - uses: actions/upload-artifact@v4
         with:
-          name: graintracer-rust-windows
-          path: rust/desktop/target/release/graintracer-rust-desktop.exe
+          name: graintracer-rust-windows-native
+          path: rust/target/release/graintracer-rust.exe
