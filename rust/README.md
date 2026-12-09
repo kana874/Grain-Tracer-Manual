@@ -14,7 +14,7 @@ The artifact is graintracer-rust-windows-native, containing graintracer-rust.exe
 
 Native UI recreates the eight Japanese ribbon tabs, dark palette, drawing, width editing, layer display, calibration, intercept and planimetric controls. Japanese font fallback uses fonts installed in Windows; no font is bundled. Native appearance is a reconstruction, not pixel-identical HTML/CSS. Uses Rust file dialogs, BMP/PNG/JPEG/TIFF/WebP reading, OpenGL preview, history, image quality adjustment, sampled BMP row reads, Rust JSON/CSV/JPG/new XLSX export. Planimetry runs on a background Rust thread. Native BMP preview and result image decode directly from source file in bounded rows, not full-image allocation. Other formats retain 128 MiB input / 24 MP full-decode limits.
 
-**Native gaps:** VSI/ETS/JPEG2000, high-resolution viewport tiles, large TIFF partial decoding and automatic metadata calibration, browser JSON compatibility and persistent autosave/preferences, existing XLSX append, SVG/PNG exports, exact annotation/report formatting and paired export, some UI and status behavior. Native is still alpha; do not use as the production replacement before real-image parity checks.
+**Native gaps:** real VSI/ETS/JPEG2000 compatibility validation, high-resolution viewport tiles, large TIFF partial decoding and automatic metadata calibration, browser JSON compatibility and persistent autosave/preferences, existing XLSX append, SVG/PNG exports, exact annotation/report formatting and paired export, some UI and status behavior. Native is still alpha; do not use as the production replacement before real-image parity checks.
 
 ## Browser (same original HTML/CSS)
 
@@ -38,3 +38,5 @@ The browser shell still uses JavaScript for DOM events, browser file APIs, Canva
 ## Verification
 
 Independent web and Windows CI jobs: native Rust tests/build, WASM build, legacy fixture comparison, pixel/report/hash comparison, Chromium smoke tests of all eight ribbon layouts, BMP load, tracing and measurement. No measured speed or memory improvement is claimed. Native UI and real VSI/workbook parity still require verification.
+
+Native VSI alpha: choose a .vsi or .ets file in the image dialog, or choose the parent directory containing the .vsi and _name_/stack*/ ETS companions. Select a stack and retry if necessary. The reader supports single-plane 8-bit grayscale/RGB, uncompressed, JPEG and JPEG2000 tiles (hayro-jpeg2000), with bounded disk reads and pyramid preview. Calibration is only applied when metadata and geometry are consistent and origin is known. Unknown geometry is flagged; verify before measurement. Synthetic uncompressed ETS test added; compressed tiles and actual microscope specimens still require validation. Windows release uses the GUI subsystem, forces dark theme and reports startup errors in a dialog.
