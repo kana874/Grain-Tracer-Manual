@@ -31,3 +31,15 @@ for(const settings of [{brightness:0,contrast:0,saturation:0,sharpness:0},{brigh
  approx(img.recommendColors(a),JSON.parse(rust.recommend_colors(b)));
 }
 console.log("Legacy parity: "+fixtures.length+" trace fixtures, 3 tolerances, planimetry, 3 image adjustment fixtures passed.");
+
+const reportLegacy=Function(cut(app,"function macroMArea(","function resultStem(")+cut(app,"function planMetrics(","function planComponents(")+"\nreturn {csvText,planMetrics}")();
+const rows=[["測定線","平均粒径 [µm]"],["H1",1.25],["quote \" test",null]];
+assert.equal(rust.csv_text(JSON.stringify(rows.map(r=>r.map(v=>String(v??""))))),reportLegacy.csvText(rows));
+for(const cal of [null,{x:0.5,y:0.75}]){
+ const marks=[{kind:"inside"},{kind:"inside"},{kind:"edge"}];
+ approx(reportLegacy.planMetrics(100,120,marks,cal),JSON.parse(rust.plan_metrics(100,120,2,1,cal?.x??1,cal?.y??1,!!cal)));
+}
+const {createHash}=await import("node:crypto");
+const parts=[Buffer.from("123|100|120|24"),Buffer.from([1,2,3]),Buffer.from([4,5]),Buffer.from([6])];
+assert.equal(rust.sha256_parts(...parts),createHash("sha256").update(Buffer.concat(parts)).digest("hex"));
+console.log("Report metrics, CSV and source fingerprint parity passed.");
