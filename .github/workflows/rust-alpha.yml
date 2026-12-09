@@ -1,0 +1,39 @@
+name: Rust alpha build
+on:
+  push:
+    branches: [rust-rewrite]
+    paths: ['rust/**', '.github/workflows/rust-alpha.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test
+      - run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: graintracer-rust-windows
+          path: rust/target/release/graintracer-rust.exe
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - run: cargo install trunk --locked
+      - run: trunk build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: graintracer-rust-web
+          path: rust/dist
