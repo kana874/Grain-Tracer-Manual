@@ -58,3 +58,18 @@ pub fn plan_rows(w:u32,h:u32,inside:usize,edge:usize,cal:Option<Calibration>,lab
  vec![vec!["測定範囲".into(),format!("測定面積 [{unit}²]"),"換算粒数 [個]".into(),format!("平均粒径 [{unit}]"),"ASTM粒度番号参考値 [M]".into(),format!("平均粒面積 [{unit}²]"),"粒数密度 [個/mm²]".into(),"内部粒数 [個]".into(),"端部粒数 [個]".into(),"X方向校正値 [µm/px]".into(),"Y方向校正値 [µm/px]".into(),"校正値の取得元".into(),"原画像幅 [px]".into(),"原画像高さ [px]".into(),"計数方法".into(),"目視確認状態".into(),"解析解像度 [px]".into(),"測定方式".into(),"出力画像幅 [px]".into(),"出力画像高さ [px]".into()],
  vec!["画像全体".into(),m.area.to_string(),m.effective.to_string(),opt(m.ecd),opt(m.m),opt(m.avg),opt(m.density),inside.to_string(),edge.to_string(),opt(cal.map(|c|c.x)),opt(cal.map(|c|c.y)),if cal.is_some(){label.into()}else{"未校正".into()},w.to_string(),h.to_string(),match origin{"auto"=>"自動検出","edited"=>"自動検出＋手動補正",_=>"手動計数"}.into(),if verified{"確認済み".into()}else{"未確認".into()},if origin=="manual"{String::new()}else{format!("{w}×{h}")},"求積法（内部1・端部0.5）".into(),jpg[0].to_string(),jpg[1].to_string()]]
 }
+
+#[cfg(test)]
+mod report_rows_tests{
+ use super::*;
+ use crate::measure::{intercepts,Stroke,Point};
+ #[test]fn legacy_columns_and_overrides(){
+  let s=Stroke{points:vec![Point{x:50.,y:0.},Point{x:50.,y:100.}],width:2.,color:"#ff3030".into(),opacity:1.};
+  let rows=intercepts(&[s],100,100,0.);
+  let mut overrides=[None;6];overrides[0]=Some(2.);
+  let r=intercept_rows(&rows,overrides,Some(Calibration{x:0.5,y:0.5}),"手動入力",0.,[100,100]);
+  assert_eq!(r.len(),10);assert_eq!(r[0].len(),17);assert_eq!(r[1][2],"2");assert_eq!(r[1][3],"25");assert_eq!(r[1][6],"1");
+  let p=plan_rows(100,100,2,2,Some(Calibration{x:0.5,y:0.5}),"手動入力","auto",true,[100,100]);
+  assert_eq!(p[0].len(),20);assert_eq!(p[1][2],"3");assert_eq!(p[1][15],"確認済み");
+ }
+}
