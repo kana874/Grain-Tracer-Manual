@@ -493,25 +493,13 @@ impl App{
             Tool::Pan|Tool::Free=>{}
         }
     }
-    fn results(&self,plan:bool)->Vec<Vec<String>>{
-        let Some(p)=&self.p else{return vec![];};let cal=p.calibration.unwrap_or([1.,1.]);let unit=if p.calibration.is_some(){"µm"}else{"px"};
-        let f=|v:Option<f64>|v.map(|x|x.to_string()).unwrap_or_default();
-        if plan{
-            let inside=p.marks.iter().filter(|m|!m.edge).count();let edge=p.marks.len()-inside;
-            let metrics=report::plan_metrics(p.width,p.height,inside,edge,p.calibration.map(|c|report::Calibration{x:c[0],y:c[1]}));
-            let (n,area,m)=(metrics.effective,metrics.area,metrics.m);
-            return vec![vec!["内側粒数".into(),"端部粒数".into(),"換算粒数".into(),format!("測定面積 [{unit}²]"),format!("平均粒径 [{unit}]"),"ASTM参考M".into(),"測定方式".into()],
-            vec![inside.to_string(),edge.to_string(),n.to_string(),area.to_string(),f(metrics.ecd),f(m),"求積法（暫定）".into()]];
-        }
-        let rows=self.actual_rows();
-        let mut out=vec![vec!["測定線".into(),format!("測定線実長 [{unit}]"),"採用交点数".into(),format!("平均粒径 [{unit}]"),"ASTM参考M".into(),"測定方式".into()]];
-        for (name,group) in rows.iter().map(|r|(r.name.as_str(),std::slice::from_ref(r))).chain([("横方向平均",&rows[..3]),("縦方向平均",&rows[3..]),("全体平均",&rows[..])]){
-            let len=group.iter().map(|r|r.length*cal[usize::from(r.vertical)]).sum::<f64>();
-            let count=group.iter().map(|r|r.count).sum::<f64>();let mean=measure::mean_intercept(group,cal);
-            out.push(vec![name.into(),len.to_string(),count.to_string(),f(mean),f(mean.filter(|_|p.calibration.is_some()).map(measure::macro_intercept)),"切片法".into()]);
-        }out
+    fn results(&self,plan:bool,jpg:[u32;2])->Vec<Vec<String>>{
+        let Some(p)=&self.p else{return vec![];};let cal=p.calibration.map(|c|report::Calibration{x:c[0],y:c[1]});
+        let label=if p.cal_label.is_empty(){"手動入力"}else{p.cal_label.as_str()};
+        if plan{let inside=p.marks.iter().filter(|m|!m.edge).count();report::plan_rows(p.width,p.height,inside,p.marks.len()-inside,cal,label,&p.plan_origin,self.plan_verified&&!p.plan_stale,jpg)}
+        else{report::intercept_rows(&self.rows,p.overrides,cal,label,p.tolerance,jpg)}
     }
-    fn annotated(&self,plan:bool)->Result<Vec<u8>,String>{
+    fn annotated(&self,plan:bool)->Result<(Vec<u8>,[u32;2]),String>{
         let p=self.p.as_ref().ok_or("No image")?;
         #[cfg(not(target_arch="wasm32"))]
         let mut im=if let Some(ets)=&self.ets{ets.preview(4096)?}else if let Some(bmp)=&self.bmp{bmp.preview(4096)?}else if let Some(tiff)=&self.tiff{tiff.preview(4096)?}else{self.image.as_ref().ok_or("No image")?.thumbnail(4096,4096).to_rgba8()};
@@ -520,41 +508,101 @@ impl App{
         let(w,h)=im.dimensions();pixels::adjust(im.as_mut(),w,h,self.brightness as f64,self.contrast as f64,self.saturation as f64,self.sharpness as f64).map_err(str::to_owned)?;
         let (sx,sy)=(f64::from(im.width())/f64::from(p.width),f64::from(im.height())/f64::from(p.height));let scale=sx.min(sy);
         let xy=|q:Point|(q.x*sx,q.y*sy);
-        for s in &p.strokes{let c=color(&s.color);for q in s.points.windows(2){line(&mut im,xy(q[0]),xy(q[1]),(s.width*scale).max(1.),[c.r(),c.g(),c.b(),255]);}}
         let size=(f64::from(im.width().max(im.height()))/1000.).max(1.);
-        if plan{for m in &p.marks{disk(&mut im,m.x*sx,m.y*sy,4.*size,if m.edge{[255,180,0,255]}else{[0,255,80,255]});}}
+        for s in &p.strokes{let c=color(&s.color);let points=s.points.iter().copied().map(xy).collect::<Vec<_>>();raster_stroke(&mut im,&points,(s.width*scale).max(1.4*size),[c.r(),c.g(),c.b(),(s.opacity.max(0.85)*255.) as u8]);}
+        if plan{for m in &p.marks{result_marker(&mut im,m.x*sx,m.y*sy,5.*size,size,if m.edge{[255,174,48,255]}else{[22,184,101,255]});}}
         else{for r in &self.rows{
             let (a,b)=if r.vertical{((r.position*sx,0.),(r.position*sx,f64::from(p.height)*sy))}else{((0.,r.position*sy),(f64::from(p.width)*sx,r.position*sy))};
-            line(&mut im,a,b,2.*size,[0,255,255,255]);for &h in &r.hits{let(x,y)=if r.vertical{(r.position*sx,h*sy)}else{(h*sx,r.position*sy)};disk(&mut im,x,y,4.*size,[255,255,0,255]);}
-        }}
-        let mut b=Vec::new();image::codecs::jpeg::JpegEncoder::new_with_quality(&mut b,95).encode_image(&DynamicImage::ImageRgba8(im).to_rgb8()).map_err(|e|e.to_string())?;Ok(b)
+            let c=if r.vertical{[66,197,255,255]}else{[255,220,72,255]};dashed(&mut im,a,b,size,c);
+        }for r in &self.rows{for &h in &r.hits{let(x,y)=if r.vertical{(r.position*sx,h*sy)}else{(h*sx,r.position*sy)};result_marker(&mut im,x,y,4.*size,size,[255,64,64,255]);}}
+        for r in &self.rows{let c=if r.vertical{[66,197,255,255]}else{[255,220,72,255]};let (x,y)=if r.vertical{(r.position*sx+8.*size,8.*size)}else{(8.*size,r.position*sy+8.*size)};label_ascii(&mut im,&r.name,x,y,size,c);}}
+        let (w,h)=im.dimensions();let mut b=Vec::new();image::codecs::jpeg::JpegEncoder::new_with_quality(&mut b,95).encode_image(&DynamicImage::ImageRgba8(im).to_rgb8()).map_err(|e|e.to_string())?;Ok((b,[w,h]))
     }
     fn export(&mut self,ctx:&egui::Context,kind:&str,plan:bool){
         let Some(p)=&self.p else{return;};
         let base=p.source["vsiName"].as_str().unwrap_or(&p.name);let stem=base.rsplit_once('.').map_or(base,|x|x.0).to_owned();
         if kind=="json"{match self.snapshot().ok_or("画像識別情報がありません".to_owned()).and_then(|v|serde_json::to_vec_pretty(&v).map_err(|e|e.to_string())){Ok(b)=>self.save(ctx,format!("{stem}.manual.json"),b),Err(e)=>self.status=e}return;}
-        if plan&&(p.plan_stale||p.marks.is_empty()){self.status="求積法：再検出または粒マーカーを追加してください".into();return;}
-        let rows=self.results(plan);
-        let result:Result<Vec<u8>,String>=match kind{
-            "csv"=>Ok(report::csv_text(&rows).into_bytes()),
-            "jpg"=>self.annotated(plan),
-            "xlsx"=>self.xlsx(&rows,plan,&stem),
-            _=>Err("Unknown export".into()),
-        };
-        match result{Ok(b)=>self.save(ctx,format!("{stem}_測定結果.{kind}"),b),Err(e)=>self.status=e}
+        if plan&&(self.plan_busy||p.plan_stale||p.marks.is_empty()){self.status="求積法：再検出または粒マーカーを追加してください".into();return;}
+        #[cfg(not(target_arch="wasm32"))]
+        if p.calibration.is_none()&&rfd::MessageDialog::new().set_title("未校正").set_description("未校正です。px単位で出力しますか？ ASTM粒度番号参考値は算出されません。").set_buttons(rfd::MessageButtons::YesNo).set_level(rfd::MessageLevel::Warning).show()!=rfd::MessageDialogResult::Yes{return;}
+        let (jpg,size)=match self.annotated(plan){Ok(v)=>v,Err(e)=>{self.status=e;return;}};
+        if kind=="jpg"{self.save(ctx,format!("{stem}_測定結果.jpg"),jpg);return;}
+        let rows=self.results(plan,size);
+        #[cfg(not(target_arch="wasm32"))]
+        {
+            let tx=self.tx.clone();let ctx=ctx.clone();let kind=kind.to_owned();
+            std::thread::spawn(move||{
+                let result=(||->Result<Option<String>,String>{
+                    let (data,filename,original)=match kind.as_str(){
+                        "csv"=>(report::csv_text(&rows).into_bytes(),format!("{stem}_測定結果.csv"),None),
+                        "xlsx"=>(new_workbook(&rows,&jpg,size,&stem)?,format!("{stem}_測定結果.xlsx"),None),
+                        "append"=>{
+                            let Some(path)=rfd::FileDialog::new().add_filter("Excel",&["xlsx"]).pick_file()else{return Ok(None);};
+                            if std::fs::metadata(&path).map_err(|e|e.to_string())?.len()>100*1024*1024{return Err("既存XLSXは100MB以下".into());}
+                            let b=std::fs::read(&path).map_err(|e|e.to_string())?;
+                            let name=path.file_stem().unwrap_or_default().to_string_lossy().trim_end_matches("_追記").to_owned();
+                            (graintracer_rust::xlsx_append::append(&b,&rows,&jpg,size,&stem)?,format!("{name}_追記.xlsx"),Some(path))
+                        },
+                        _=>return Err("未対応出力".into())
+                    };
+                    let ext=if kind=="csv"{"csv"}else{"xlsx"};
+                    let Some(mut path)=rfd::FileDialog::new().add_filter(ext,&[ext]).set_file_name(&filename).save_file()else{return Ok(None);};
+                    if path.extension().and_then(|s|s.to_str()).map_or(true,|s|!s.eq_ignore_ascii_case(ext)){path.set_extension(ext);}
+                    if let Some(original)=original{if std::fs::canonicalize(&path).ok().is_some_and(|p|std::fs::canonicalize(&original).ok()==Some(p)){return Err("元のExcelは上書きできません。別名で保存してください".into());}}
+                    let jpg_path=path.with_file_name(format!("{stem}_測定結果.jpg"));
+                    if jpg_path.exists()&&rfd::MessageDialog::new().set_title("JPG上書き確認").set_description(format!("{} を上書きしますか？",jpg_path.display())).set_buttons(rfd::MessageButtons::YesNo).show()!=rfd::MessageDialogResult::Yes{return Ok(None);}
+                    // Write new files by temporary-file replacement. Do not modify the original workbook.
+                    workspace::write_json(&path,&data)?;workspace::write_json(&jpg_path,&jpg)?;
+                    Ok(Some(format!("測定結果 {} と JPG を保存しました",path.display())))
+                })();
+                let status=match result{Ok(Some(s))=>s,Ok(None)=>"出力をキャンセルしました".into(),Err(e)=>format!("測定結果出力失敗：{e}")};
+                let _=tx.send(Message::Notice(status));ctx.request_repaint();
+            });
+        }
+        #[cfg(target_arch="wasm32")]
+        {let result=if kind=="csv"{Ok(report::csv_text(&rows).into_bytes())}else{new_workbook(&rows,&jpg,size,&stem)};match result{Ok(b)=>self.save(ctx,format!("{stem}_測定結果.{kind}"),b),Err(e)=>self.status=e}}
     }
-    fn xlsx(&self,rows:&[Vec<String>],plan:bool,stem:&str)->Result<Vec<u8>,String>{
-        use rust_xlsxwriter::{Workbook,Image};
-        let mut book=Workbook::new();let ws=book.add_worksheet();
-        ws.set_name("測定結果").map_err(|e|e.to_string())?;
-        ws.write_string(0,0,stem).map_err(|e|e.to_string())?;
-        for (i,row) in rows.iter().enumerate(){for (j,s) in row.iter().enumerate(){
-            if i>0{if let Ok(v)=s.parse::<f64>(){if v.is_finite(){ws.write_number(i as u32+2,j as u16,v).map_err(|e|e.to_string())?;continue;}}}
-            ws.write_string(i as u32+2,j as u16,s).map_err(|e|e.to_string())?;
+
+}
+fn new_workbook(rows:&[Vec<String>],jpg:&[u8],size:[u32;2],stem:&str)->Result<Vec<u8>,String>{
+    let mut book=rust_xlsxwriter::Workbook::new();let ws=book.add_worksheet();ws.set_name("測定結果").map_err(|e|e.to_string())?;
+    let widths:Vec<f64>=if rows.first().is_some_and(|r|r.len()==17){vec![14.,18.,18.,18.,27.,18.,18.,20.,23.,23.,36.,20.,18.,32.,16.,20.,20.]}else{vec![16.,23.,18.,18.,27.,22.,24.,18.,18.,23.,23.,36.,18.,18.,24.,18.,22.,30.,20.,20.]};
+    for (i,w) in widths.into_iter().enumerate(){ws.set_column_width(i as u16,w).map_err(|e|e.to_string())?;}
+    ws.set_zoom(70);
+    let base=book.save_to_buffer().map_err(|e|e.to_string())?;
+    graintracer_rust::xlsx_append::append(&base,rows,jpg,size,stem)
+}
+fn raster_stroke(im:&mut RgbaImage,points:&[(f64,f64)],width:f64,c:[u8;4]){
+    if points.is_empty(){return;}let(w,h)=im.dimensions();let r=width/2.;
+    // Merge row intervals before compositing, so translucent joins are not overdrawn.
+    let mut bands=vec![Vec::<(u32,u32)>::new();h as usize];
+    let pairs=if points.len()==1{vec![(points[0],points[0])]}else{points.windows(2).map(|p|(p[0],p[1])).collect()};
+    for (a,b) in pairs{
+        let lo=(a.1.min(b.1)-r-0.5).ceil().max(0.) as u32;let hi=(a.1.max(b.1)+r-0.5).floor().min(f64::from(h-1));
+        if hi<lo as f64{continue;}
+        for y in lo..=hi as u32{if let Some((l,u))=measure::stroke_interval(a.0,a.1-y as f64-0.5,b.0,b.1-y as f64-0.5,r,w as f64){
+            let x0=(l-0.5).ceil().clamp(0.,w as f64) as u32;let x1=(u-0.5).floor().min((w-1) as f64);
+            if x1>=x0 as f64{bands[y as usize].push((x0,x1 as u32));}
         }}
-        let jpg=self.annotated(plan)?;let im=Image::new_from_buffer(&jpg).map_err(|e|e.to_string())?.set_scale_to_size(530,530,true);
-        ws.insert_image(rows.len() as u32+3,2,&im).map_err(|e|e.to_string())?;
-        book.save_to_buffer().map_err(|e|e.to_string())
+    }
+    let alpha=f64::from(c[3])/255.;
+    for (y,row) in bands.iter_mut().enumerate(){row.sort_unstable();let mut end=None;
+        for &(lo,hi) in row.iter(){let start=lo.max(end.map_or(0u32,|v:u32|v.saturating_add(1)));if start<=hi{for x in start..=hi{let p=im.get_pixel_mut(x,y as u32);for k in 0..3{p[k]=(f64::from(p[k])*(1.-alpha)+f64::from(c[k])*alpha).round() as u8;}p[3]=255;}}end=Some(end.map_or(hi,|v|v.max(hi)));}
+    }
+}
+fn result_marker(im:&mut RgbaImage,x:f64,y:f64,r:f64,scale:f64,c:[u8;4]){
+    disk(im,x,y,r+1.4*scale,[21,26,33,255]);disk(im,x,y,r+0.65*scale,[255,255,255,255]);disk(im,x,y,(r-0.65*scale).max(0.5),c);
+}
+fn dashed(im:&mut RgbaImage,a:(f64,f64),b:(f64,f64),size:f64,c:[u8;4]){
+    let l=(b.0-a.0).hypot(b.1-a.1);if l<=0.{return;}let p=|d:f64|(a.0+(b.0-a.0)*d/l,a.1+(b.1-a.1)*d/l);
+    let mut x=0.;while x<l{let y=(x+8.*size).min(l);line(im,p(x),p(y),3.6*size,[15,20,27,255]);line(im,p(x),p(y),2.*size,c);x+=12.*size;}
+}
+fn label_ascii(im:&mut RgbaImage,label:&str,x:f64,y:f64,scale:f64,c:[u8;4]){
+    let z=scale.round().max(1.) as u32;let width=label.len() as u32*6*z+4*z;let height=11*z;
+    let x=(x as u32).min(im.width().saturating_sub(width));let y=(y as u32).min(im.height().saturating_sub(height));
+    for yy in y..(y+height).min(im.height()){for xx in x..(x+width).min(im.width()){im.put_pixel(xx,yy,Rgba([18,22,29,255]));}}
+    for(i,ch)in label.chars().enumerate(){let rows:[u8;7]=match ch{'H'=>[17,17,17,31,17,17,17],'V'=>[17,17,17,17,17,10,4],'1'=>[4,12,4,4,4,4,14],'2'=>[14,17,1,2,4,8,31],'3'=>[30,1,1,14,1,1,30],_=>[0;7]};
+        for(j,bits)in rows.iter().enumerate(){for k in 0..5{if bits&(1<<(4-k))!=0{for dy in 0..z{for dx in 0..z{let px=x+2*z+i as u32*6*z+k*z+dx;let py=y+2*z+j as u32*z+dy;if px<im.width()&&py<im.height(){im.put_pixel(px,py,Rgba(c));}}}}}}
     }
 }
 fn disk(im:&mut RgbaImage,x:f64,y:f64,r:f64,c:[u8;4]){
@@ -660,7 +708,7 @@ impl eframe::App for App{
                 Tab::Intercept=>{ui.horizontal(|ui|{
                     ui.checkbox(&mut self.show_intercepts,"測定線・交点表示");let mut tol=self.p.as_ref().map_or(0.,|p|p.tolerance);
                     ui.label("追加統合距離");if step_f64(ui,&mut tol,0.,100.,0.5){if let Some(p)=&mut self.p{p.tolerance=tol;p.overrides=[None;6];}self.mark_dirty();self.recalc();}
-                    for(k,n)in [("csv","CSV出力"),("jpg","JPG出力"),("xlsx","XLSX新規出力")]{if ui.button(n).clicked(){self.export(ctx,k,false);}}
+                    for(k,n)in [("csv","CSV＋JPG出力"),("xlsx","XLSX＋JPG新規出力"),("append","既存XLSXに追記")]{if ui.button(n).clicked(){self.export(ctx,k,false);}}
                     if ui.button("補正リセット").clicked(){if let Some(p)=&mut self.p{p.overrides=[None;6];}self.mark_dirty();}
                 });
                 let rows=self.actual_rows();let cal=self.p.as_ref().and_then(|p|p.calibration).unwrap_or([1.,1.]);
@@ -671,7 +719,7 @@ impl eframe::App for App{
                     if ui.button("計数終了").clicked(){self.choose_tool(Tool::Free);}
                     if ui.button("リセット").clicked(){self.checkpoint();if let Some(p)=&mut self.p{p.marks.clear();p.plan_stale=false;p.plan_origin="manual".into();p.plan_verified_saved=false;}self.revision=self.revision.wrapping_add(1);self.plan_verified=false;}
                     if ui.add_enabled(!self.plan_busy&&self.p.as_ref().is_some_and(|p|!p.marks.is_empty()&&!p.plan_stale),egui::Button::new("目視確認済みにする")).clicked(){self.plan_verified=true;if let Some(p)=&mut self.p{p.plan_verified_saved=true;}self.mark_dirty();self.choose_tool(Tool::Free);}
-                    for(k,n)in[("csv","CSV出力"),("jpg","JPG出力"),("xlsx","XLSX新規出力")]{if ui.button(n).clicked(){self.export(ctx,k,true);}}
+                    for(k,n)in[("csv","CSV＋JPG出力"),("xlsx","XLSX＋JPG新規出力"),("append","既存XLSXに追記")]{if ui.button(n).clicked(){self.export(ctx,k,true);}}
                 });if let Some(p)=&self.p{let m=report::plan_metrics(p.width,p.height,p.marks.iter().filter(|m|!m.edge).count(),p.marks.iter().filter(|m|m.edge).count(),p.calibration.map(|c|report::Calibration{x:c[0],y:c[1]}));ui.label(format!("内部 {} ｜ 境界 {} ｜ 換算粒数 {} ｜ 平均粒径 {} ｜ {}",m.inside,m.edge,m.effective,m.ecd.map(|v|format!("{v:.2}")).unwrap_or("—".into()),if p.plan_stale{"粒界変更あり：再検出してください"}else if self.plan_verified{"確認済み"}else{"未確認"}));}},
             }
             });
