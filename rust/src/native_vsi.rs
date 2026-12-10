@@ -1,6 +1,14 @@
 //! Disk-backed Olympus ETS reader. Never expands the full slide.
 use std::{collections::{BTreeMap,HashMap},fs::{self,File},io::{Read,Seek,SeekFrom},path::{Path,PathBuf}};
 use image::{Rgba,RgbaImage};
+use std::sync::{Arc,Mutex};
+const CACHE_LIMIT:usize=128*1024*1024;
+#[derive(Debug,Default)]
+struct TileCache{items:HashMap<u64,(Arc<RgbaImage>,u64)>,bytes:usize,clock:u64}
+impl TileCache{
+ fn get(&mut self,key:u64)->Option<Arc<RgbaImage>>{self.clock+=1;let (im,age)=self.items.get_mut(&key)?;*age=self.clock;Some(im.clone())}
+ fn insert(&mut self,key:u64,im:Arc<RgbaImage>){let n=im.as_raw().len();if n>CACHE_LIMIT||self.items.contains_key(&key){return;}while self.bytes+n>CACHE_LIMIT{let Some(k)=self.items.iter().min_by_key(|(_,(_,age))|*age).map(|(k,_)|*k)else{break;};if let Some((v,_))=self.items.remove(&k){self.bytes-=v.as_raw().len();}}self.clock+=1;self.bytes+=n;self.items.insert(key,(im,self.clock));}
+}
 const LIMIT:u64=64*1024*1024;
 fn read(f:&mut File,off:u64,n:u64,size:u64)->Result<Vec<u8>,String>{
  if n>LIMIT||off.checked_add(n).is_none_or(|end|end>size){return Err("ETS/VSIの範囲外データ".into());}
@@ -78,7 +86,7 @@ struct Tile{pos:u64,len:u32}
 #[derive(Clone,Debug)]
 struct Level{tiles:HashMap<(i32,i32),Tile>,min_x:i32,min_y:i32,max_x:i32,max_y:i32}
 #[derive(Clone,Debug)]
-pub struct EtsSource{pub path:PathBuf,pub width:u32,pub height:u32,pub calibration:Option<[f64;2]>,pub origin_known:bool,pub estimated_size:bool,size:u64,tw:u32,th:u32,channels:u32,compression:u32,bg:[u8;3],origin:(i64,i64),levels:BTreeMap<u32,Level>}
+pub struct EtsSource{pub path:PathBuf,pub width:u32,pub height:u32,pub calibration:Option<[f64;2]>,pub origin_known:bool,pub estimated_size:bool,size:u64,tw:u32,th:u32,channels:u32,compression:u32,bg:[u8;3],origin:(i64,i64),levels:Arc<BTreeMap<u32,Level>>,cache:Arc<Mutex<TileCache>>}
 impl EtsSource{
  pub fn open(c:&Choice)->Result<Self,String>{
   let meta=metadata(c.vsi.as_deref(),c.stack);let mut f=File::open(&c.ets).map_err(|e|e.to_string())?;let size=f.metadata().map_err(|e|e.to_string())?.len();
@@ -109,9 +117,13 @@ impl EtsSource{
   if w==0||h==0||w>10_000_000||h>10_000_000{return Err("ETS画像寸法不正".into());}
   let origin_known=meta.origin.is_some();let origin=meta.origin.map(|(x,y)|(i64::from(x),i64::from(y))).unwrap_or((if base.min_x<0||estimated_size{-i64::from(base.min_x)*i64::from(tw)}else{0},if base.min_y<0||estimated_size{-i64::from(base.min_y)*i64::from(th)}else{0}));
   let calibration=if !estimated_size&&(meta.width==0||meta.width as u64==w)&&(meta.height==0||meta.height as u64==h){meta.calibration}else{None};
-  Ok(Self{path:c.ets.clone(),width:w as u32,height:h as u32,calibration,origin_known,estimated_size,size,tw,th,channels,compression,bg,origin,levels})
+  Ok(Self{path:c.ets.clone(),width:w as u32,height:h as u32,calibration,origin_known,estimated_size,size,tw,th,channels,compression,bg,origin,levels:Arc::new(levels),cache:Arc::new(Mutex::new(TileCache::default()))})
  }
- fn tile(&self,f:&mut File,t:&Tile)->Result<RgbaImage,String>{
+ fn tile(&self,f:&mut File,t:&Tile)->Result<Arc<RgbaImage>,String>{
+  if let Ok(mut c)=self.cache.lock(){if let Some(im)=c.get(t.pos){return Ok(im);}}
+  let im=Arc::new(self.decode_tile(f,t)?);if let Ok(mut c)=self.cache.lock(){c.insert(t.pos,im.clone());}Ok(im)
+ }
+ fn decode_tile(&self,f:&mut File,t:&Tile)->Result<RgbaImage,String>{
   let b=read(f,t.pos,u64::from(t.len),self.size)?;
   match self.compression{
    0=>{if b.len() as u64!=u64::from(self.tw)*u64::from(self.th)*u64::from(self.channels){return Err("非圧縮ETSタイル長不一致".into());}
