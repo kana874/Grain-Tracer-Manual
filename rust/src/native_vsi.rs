@@ -86,7 +86,7 @@ struct Tile{pos:u64,len:u32}
 #[derive(Clone,Debug)]
 struct Level{tiles:HashMap<(i32,i32),Tile>,min_x:i32,min_y:i32,max_x:i32,max_y:i32}
 #[derive(Clone,Debug)]
-pub struct EtsSource{pub path:PathBuf,pub width:u32,pub height:u32,pub calibration:Option<[f64;2]>,pub origin_known:bool,pub estimated_size:bool,size:u64,tw:u32,th:u32,channels:u32,compression:u32,bg:[u8;3],origin:(i64,i64),levels:Arc<BTreeMap<u32,Level>>,cache:Arc<Mutex<TileCache>>}
+pub struct EtsSource{pub path:PathBuf,pub vsi_path:Option<PathBuf>,pub stack:Option<u32>,pub bit_depth:u32,pub width:u32,pub height:u32,pub calibration:Option<[f64;2]>,pub origin_known:bool,pub estimated_size:bool,size:u64,tw:u32,th:u32,channels:u32,compression:u32,bg:[u8;3],origin:(i64,i64),levels:Arc<BTreeMap<u32,Level>>,cache:Arc<Mutex<TileCache>>}
 impl EtsSource{
  pub fn open(c:&Choice)->Result<Self,String>{
   let meta=metadata(c.vsi.as_deref(),c.stack);let mut f=File::open(&c.ets).map_err(|e|e.to_string())?;let size=f.metadata().map_err(|e|e.to_string())?.len();
@@ -117,7 +117,7 @@ impl EtsSource{
   if w==0||h==0||w>10_000_000||h>10_000_000{return Err("ETS画像寸法不正".into());}
   let origin_known=meta.origin.is_some();let origin=meta.origin.map(|(x,y)|(i64::from(x),i64::from(y))).unwrap_or((if base.min_x<0||estimated_size{-i64::from(base.min_x)*i64::from(tw)}else{0},if base.min_y<0||estimated_size{-i64::from(base.min_y)*i64::from(th)}else{0}));
   let calibration=if !estimated_size&&(meta.width==0||meta.width as u64==w)&&(meta.height==0||meta.height as u64==h){meta.calibration}else{None};
-  Ok(Self{path:c.ets.clone(),width:w as u32,height:h as u32,calibration,origin_known,estimated_size,size,tw,th,channels,compression,bg,origin,levels:Arc::new(levels),cache:Arc::new(Mutex::new(TileCache::default()))})
+  Ok(Self{path:c.ets.clone(),vsi_path:c.vsi.clone(),stack:c.stack,bit_depth:channels*8,width:w as u32,height:h as u32,calibration,origin_known,estimated_size,size,tw,th,channels,compression,bg,origin,levels:Arc::new(levels),cache:Arc::new(Mutex::new(TileCache::default()))})
  }
  fn tile(&self,f:&mut File,t:&Tile)->Result<Arc<RgbaImage>,String>{
   if let Ok(mut c)=self.cache.lock(){if let Some(im)=c.get(t.pos){return Ok(im);}}
