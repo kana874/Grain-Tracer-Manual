@@ -5,27 +5,27 @@ use measure::{Point,Stroke,Mark,Intercept};
 use eframe::egui::{self,Color32,Pos2,Rect,Vec2,Sense,TextureHandle};
 use serde::{Deserialize,Serialize};
 use sha2::{Digest,Sha256};
-use std::sync::mpsc::{self,Sender,Receiver};
+use std::sync::{Arc,mpsc::{self,Sender,Receiver}};
 use image::{DynamicImage,RgbaImage,Rgba};
 
 #[derive(Clone,Serialize,Deserialize)]
 struct Project {
     format:String, version:u32, name:String, hash:String, width:u32, height:u32,
-    strokes:Vec<Stroke>, calibration:Option<[f64;2]>, tolerance:f64,
-    marks:Vec<Mark>, overrides:[Option<f64>;6],
+    strokes:Arc<Vec<Stroke>>, calibration:Option<[f64;2]>, tolerance:f64,
+    marks:Arc<Vec<Mark>>, overrides:[Option<f64>;6],
     #[serde(default)] source:Value, #[serde(default)] cal_label:String,
     #[serde(default)] plan_stale:bool, #[serde(default)] plan_origin:String, #[serde(default)] plan_verified_saved:bool,
 }
 impl Project {
     fn new(name:String,hash:String,w:u32,h:u32)->Self{
-        Self{format:"graintracer-rust".into(),version:1,name,hash,width:w,height:h,strokes:vec![],calibration:None,tolerance:0.,marks:vec![],overrides:[None;6],source:Value::Null,cal_label:String::new(),plan_stale:false,plan_origin:"manual".into(),plan_verified_saved:false}
+        Self{format:"graintracer-rust".into(),version:1,name,hash,width:w,height:h,strokes:Arc::new(vec![]),calibration:None,tolerance:0.,marks:Arc::new(vec![]),overrides:[None;6],source:Value::Null,cal_label:String::new(),plan_stale:false,plan_origin:"manual".into(),plan_verified_saved:false}
     }
     fn valid(&self)->bool{
         self.format=="graintracer-rust"&&self.version==1&&self.width>0&&self.height>0&&
         self.tolerance.is_finite()&&(0.0..=100.0).contains(&self.tolerance)&&
         self.calibration.map_or(true,|c|c.iter().all(|v|v.is_finite()&&*v>0.))&&
         self.overrides.iter().flatten().all(|v|v.is_finite()&&*v>=0.)&&
-        self.strokes.iter().all(|s|s.width.is_finite()&&s.width>0.&&s.width<=100.&&s.opacity.is_finite()&&(0.0..=1.0).contains(&s.opacity)&&s.points.iter().all(|p|self.in_bounds(*p)))&&
+        self.strokes.iter().all(|s|s.points.len()>=2&&s.color.len()==7&&s.color.starts_with('#')&&s.color[1..].bytes().all(|b|b.is_ascii_hexdigit())&&s.width.is_finite()&&s.width>=1.&&s.width<=100.&&s.opacity.is_finite()&&(0.0..=1.0).contains(&s.opacity)&&s.points.iter().all(|p|self.in_bounds(*p)))&&
         self.marks.iter().all(|m|self.in_bounds(Point{x:m.x,y:m.y}))
     }
     fn in_bounds(&self,p:Point)->bool{p.x.is_finite()&&p.y.is_finite()&&p.x>=0.&&p.y>=0.&&p.x<=f64::from(self.width)&&p.y<=f64::from(self.height)}
@@ -258,9 +258,9 @@ impl App{
         p.calibration=if c.is_null(){None}else{Some([c["x"].as_f64().ok_or("X校正値不正")?,c["y"].as_f64().ok_or("Y校正値不正")?])};
         p.cal_label=c["label"].as_str().unwrap_or("手動入力").into();
         p.tolerance=m["mergeTolerance"].as_f64().unwrap_or(0.);p.overrides=std::array::from_fn(|i|m["overrides"].get(i).and_then(Value::as_f64));
-        let q=&v["planimetric"];p.marks.clear();p.plan_stale=false;p.plan_origin="manual".into();p.plan_verified_saved=false;
+        let q=&v["planimetric"];p.marks=Arc::new(vec![]);p.plan_stale=false;p.plan_origin="manual".into();p.plan_verified_saved=false;
         if q["scope"]=="full-image-v1"{
-            if let Some(a)=q["marks"].as_array(){for n in a{let Some(x)=n["x"].as_f64()else{continue};let Some(y)=n["y"].as_f64()else{continue};let kind=n["kind"].as_str().unwrap_or("");if matches!(kind,"inside"|"edge")&&p.in_bounds(Point{x,y}){p.marks.push(Mark{x,y,edge:kind=="edge"});}}}
+            if let Some(a)=q["marks"].as_array(){for n in a{let Some(x)=n["x"].as_f64()else{continue};let Some(y)=n["y"].as_f64()else{continue};let kind=n["kind"].as_str().unwrap_or("");if matches!(kind,"inside"|"edge")&&p.in_bounds(Point{x,y}){Arc::make_mut(&mut p.marks).push(Mark{x,y,edge:kind=="edge"});}}}
             p.plan_stale=q["stale"].as_bool().unwrap_or(false);p.plan_origin=match q["origin"].as_str(){Some("auto")=>"auto",Some("edited")=>"edited",_=>"manual"}.into();
             p.plan_verified_saved=q["verified"].as_bool().unwrap_or(false)&&!p.plan_stale;
         }
@@ -459,12 +459,13 @@ impl App{
     }
     fn checkpoint(&mut self){self.mark_dirty();if let Some(p)=&self.p{self.undo.push((p.clone(),self.draft.clone()));if self.undo.len()>500{self.undo.remove(0);}self.redo.clear();}}
     fn history(&mut self,redo:bool){
+        if self.plan_busy{return;}
         let (from,to)=if redo{(&mut self.redo,&mut self.undo)}else{(&mut self.undo,&mut self.redo)};
-        if let Some((p,d))=from.pop(){if let Some(old)=self.p.replace(p){to.push((old,std::mem::replace(&mut self.draft,d)));}self.cal=self.p.as_ref().and_then(|p|p.calibration).unwrap_or([1.,1.]);self.selected=None;self.revision=self.revision.wrapping_add(1);self.plan_verified=false;if !self.draft.is_empty(){self.tool=Tool::Polyline;}self.mark_dirty();self.recalc();}
+        if let Some((p,d))=from.pop(){if let Some(old)=self.p.replace(p){to.push((old,std::mem::replace(&mut self.draft,d)));}self.cal=self.p.as_ref().and_then(|p|p.calibration).unwrap_or([1.,1.]);self.selected=None;self.revision=self.revision.wrapping_add(1);self.plan_verified=self.p.as_ref().is_some_and(|p|p.plan_verified_saved&&!p.plan_stale);if !self.draft.is_empty(){self.tool=Tool::Polyline;}self.mark_dirty();self.recalc();}
     }
     fn invalidate(&mut self){self.mark_dirty();self.revision=self.revision.wrapping_add(1);self.plan_verified=false;if let Some(p)=&mut self.p{if !p.marks.is_empty(){p.plan_stale=true;}p.plan_verified_saved=false;p.overrides=[None;6];}self.recalc();}
     fn recalc(&mut self){self.rows=self.p.as_ref().map(|p|measure::intercepts(&p.strokes,p.width,p.height,p.tolerance)).unwrap_or_default();}
-    fn finish(&mut self){if self.draft.len()<2{self.cancel_draft();return;}if self.tool!=Tool::Polyline{let draft=std::mem::take(&mut self.draft);self.checkpoint();self.draft=draft;}else{self.redo.clear();}if let Some(p)=&mut self.p{p.strokes.push(Stroke{points:std::mem::take(&mut self.draft),width:self.width,color:hex(self.color),opacity:self.opacity});}self.invalidate();}
+    fn finish(&mut self){if self.draft.len()<2{self.cancel_draft();return;}if self.tool!=Tool::Polyline{let draft=std::mem::take(&mut self.draft);self.checkpoint();self.draft=draft;}else{self.redo.clear();}if let Some(p)=&mut self.p{Arc::make_mut(&mut p.strokes).push(Stroke{points:std::mem::take(&mut self.draft),width:self.width,color:hex(self.color),opacity:self.opacity});}self.invalidate();}
     fn actual_rows(&self)->Vec<Intercept>{
         let mut rows=self.rows.clone();if let Some(p)=&self.p{for (i,r) in rows.iter_mut().enumerate(){if let Some(n)=p.overrides[i]{r.count=n;r.overlap=false;}}}rows
     }
@@ -484,18 +485,18 @@ impl App{
     fn snap_point(&self,q:Point)->Point{
         if !self.snap{return q;}
         let mut best=q;let mut d=10.0/f64::from(self.zoom);
-        if let Some(p)=&self.p{for s in &p.strokes{for a in [s.points.first(),s.points.last()].into_iter().flatten(){let n=(q.x-a.x).hypot(q.y-a.y);if n<d{d=n;best=*a;}}}}best
+        if let Some(p)=&self.p{for s in p.strokes.iter(){for a in [s.points.first(),s.points.last()].into_iter().flatten(){let n=(q.x-a.x).hypot(q.y-a.y);if n<d{d=n;best=*a;}}}}best
     }
     fn choose_tool(&mut self,t:Tool){if self.tool!=t{self.cancel_draft();self.tool=t;}}
     fn cancel_draft(&mut self){
-        if self.tool==Tool::Polyline&&!self.draft.is_empty(){let n=self.draft.len();let keep=self.undo.len().saturating_sub(n);self.undo.truncate(keep);self.redo.clear();}
+        if self.tool==Tool::Polyline&&!self.draft.is_empty(){if let Some(p)=&self.p{while self.undo.last().is_some_and(|(prev,_)|Arc::ptr_eq(&p.strokes,&prev.strokes)){self.undo.pop();}}self.redo.clear();}
         self.draft.clear();self.selected=None;
     }
     fn change_width(&mut self,all:bool){
         if self.p.is_none(){return;}
         if !all && self.selected.is_none(){return;}
         self.checkpoint();
-        if let Some(p)=&mut self.p{for(i,s)in p.strokes.iter_mut().enumerate(){if all||self.selected==Some(i){s.width=self.edit_width.clamp(1.,100.);}}}
+        if let Some(p)=&mut self.p{for(i,s)in Arc::make_mut(&mut p.strokes).iter_mut().enumerate(){if all||self.selected==Some(i){s.width=self.edit_width.clamp(1.,100.);}}}
         self.invalidate();
     }
     fn tool_name(&self)->&'static str{match self.tool{Tool::Free=>"ペン",Tool::Polyline=>"折れ線",Tool::Line=>"直線",Tool::Erase=>"線を削除",Tool::Pan=>"移動",Tool::Select=>"線を選択",Tool::Inside=>"内部粒 +1",Tool::Edge=>"境界粒 +0.5",Tool::RemoveMark=>"マーカー削除",Tool::Scale=>"スケールバー2点"}}
@@ -503,10 +504,10 @@ impl App{
         if !self.p.as_ref().is_some_and(|p|p.in_bounds(q)){return;}
         match self.tool{
             Tool::Polyline|Tool::Line=>{let q=self.snap_point(q);if self.tool==Tool::Polyline{self.checkpoint();}self.draft.push(q);if self.tool==Tool::Line&&self.draft.len()==2{self.finish();}},
-            Tool::Erase=>{let p=self.p.as_ref().unwrap();let hit=p.strokes.iter().rposition(|s|s.points.windows(2).any(|v|distance(q,v[0],v[1])<=s.width/2.+8./f64::from(self.zoom)));if let Some(i)=hit{self.checkpoint();self.p.as_mut().unwrap().strokes.remove(i);self.selected=None;self.invalidate();}},
+            Tool::Erase=>{let p=self.p.as_ref().unwrap();let hit=p.strokes.iter().rposition(|s|s.points.windows(2).any(|v|distance(q,v[0],v[1])<=s.width/2.+8./f64::from(self.zoom)));if let Some(i)=hit{self.checkpoint();Arc::make_mut(&mut self.p.as_mut().unwrap().strokes).remove(i);self.selected=None;self.invalidate();}},
             Tool::Select=>{let p=self.p.as_ref().unwrap();self.selected=p.strokes.iter().rposition(|s|s.points.windows(2).any(|v|distance(q,v[0],v[1])<=s.width/2.+8./f64::from(self.zoom)));if let Some(i)=self.selected{self.edit_width=p.strokes[i].width;}},
-            Tool::Inside|Tool::Edge=>{self.checkpoint();self.revision=self.revision.wrapping_add(1);self.plan_verified=false;let edge=self.tool==Tool::Edge;let p=self.p.as_mut().unwrap();if p.plan_stale{self.status="粒界変更あり：再検出またはリセットしてください".into();return;}if p.plan_origin=="auto"{p.plan_origin="edited".into();}p.plan_verified_saved=false;let marks=&mut p.marks;if let Some(m)=marks.iter_mut().find(|m|(m.x-q.x).hypot(m.y-q.y)<6./f64::from(self.zoom)){m.edge=edge;}else{marks.push(Mark{x:q.x,y:q.y,edge});}},
-            Tool::RemoveMark=>{let hit=self.p.as_ref().unwrap().marks.iter().position(|m|(m.x-q.x).hypot(m.y-q.y)<10./f64::from(self.zoom));if let Some(i)=hit{self.checkpoint();{let p=self.p.as_mut().unwrap();p.marks.remove(i);if p.plan_origin=="auto"{p.plan_origin="edited".into();}p.plan_verified_saved=false;}self.revision=self.revision.wrapping_add(1);self.plan_verified=false;}},
+            Tool::Inside|Tool::Edge=>{self.checkpoint();self.revision=self.revision.wrapping_add(1);self.plan_verified=false;let edge=self.tool==Tool::Edge;let p=self.p.as_mut().unwrap();if p.plan_stale{self.status="粒界変更あり：再検出またはリセットしてください".into();return;}if p.plan_origin=="auto"{p.plan_origin="edited".into();}p.plan_verified_saved=false;let marks=Arc::make_mut(&mut p.marks);if let Some(m)=marks.iter_mut().find(|m|(m.x-q.x).hypot(m.y-q.y)<6./f64::from(self.zoom)){m.edge=edge;}else{marks.push(Mark{x:q.x,y:q.y,edge});}},
+            Tool::RemoveMark=>{let hit=self.p.as_ref().unwrap().marks.iter().position(|m|(m.x-q.x).hypot(m.y-q.y)<10./f64::from(self.zoom));if let Some(i)=hit{self.checkpoint();{let p=self.p.as_mut().unwrap();Arc::make_mut(&mut p.marks).remove(i);if p.plan_origin=="auto"{p.plan_origin="edited".into();}p.plan_verified_saved=false;}self.revision=self.revision.wrapping_add(1);self.plan_verified=false;}},
             Tool::Scale=>{if self.draft.len()>=2{self.draft.clear();}self.draft.push(q);},
             Tool::Pan|Tool::Free=>{}
         }
@@ -527,8 +528,8 @@ impl App{
         let (sx,sy)=(f64::from(im.width())/f64::from(p.width),f64::from(im.height())/f64::from(p.height));let scale=sx.min(sy);
         let xy=|q:Point|(q.x*sx,q.y*sy);
         let size=(f64::from(im.width().max(im.height()))/1000.).max(1.);
-        for s in &p.strokes{let c=color(&s.color);let points=s.points.iter().copied().map(xy).collect::<Vec<_>>();raster_stroke(&mut im,&points,(s.width*scale).max(1.4*size),[c.r(),c.g(),c.b(),(s.opacity.max(0.85)*255.) as u8]);}
-        if plan{for m in &p.marks{result_marker(&mut im,m.x*sx,m.y*sy,5.*size,size,if m.edge{[255,174,48,255]}else{[22,184,101,255]});}}
+        for s in p.strokes.iter(){let c=color(&s.color);let points=s.points.iter().copied().map(xy).collect::<Vec<_>>();raster_stroke(&mut im,&points,(s.width*scale).max(1.4*size),[c.r(),c.g(),c.b(),(s.opacity.max(0.85)*255.) as u8]);}
+        if plan{for m in p.marks.iter(){result_marker(&mut im,m.x*sx,m.y*sy,5.*size,size,if m.edge{[255,174,48,255]}else{[22,184,101,255]});}}
         else{for r in &self.rows{
             let (a,b)=if r.vertical{((r.position*sx,0.),(r.position*sx,f64::from(p.height)*sy))}else{((0.,r.position*sy),(f64::from(p.width)*sx,r.position*sy))};
             let c=if r.vertical{[66,197,255,255]}else{[255,220,72,255]};dashed(&mut im,a,b,size,c);
@@ -640,7 +641,7 @@ impl eframe::App for App{
             #[cfg(not(target_arch="wasm32"))] Message::Vsi(name,hash,source,preview)=>self.load_vsi(ctx,name,hash,source,preview),
             #[cfg(not(target_arch="wasm32"))] Message::Tiff(name,hash,source,preview)=>self.load_tiff(ctx,name,hash,source,preview),
             Message::Detail(key,result)=>{self.detail_inflight=false;if self.detail_target.as_ref()==Some(&key){match result{Ok(im)=>{let(w,h)=im.dimensions();let c=egui::ColorImage::from_rgba_unmultiplied([w as usize,h as usize],im.as_raw());self.detail=Some(DetailView{key,texture:ctx.load_texture("detail",c,egui::TextureOptions::LINEAR)});},Err(e)=>{self.detail_failed=Some(key);self.status=format!("詳細表示失敗：{e}");}}}},
-            Message::Plan(rev,result)=>{self.plan_busy=false;if rev==self.revision{match result{Ok(m)=>{self.checkpoint();{let p=self.p.as_mut().unwrap();p.marks=m;p.plan_stale=false;p.plan_origin="auto".into();p.plan_verified_saved=false;}self.status="求積法：暫定検出完了（目視確認してください）".into();},Err(e)=>self.status=e}}}}}
+            Message::Plan(rev,result)=>{self.plan_busy=false;if rev==self.revision{match result{Ok(m)=>{self.checkpoint();{let p=self.p.as_mut().unwrap();p.marks=Arc::new(m);p.plan_stale=false;p.plan_origin="auto".into();p.plan_verified_saved=false;}self.status="求積法：暫定検出完了（目視確認してください）".into();},Err(e)=>self.status=e}}}}}
         if ctx.input(|i|i.modifiers.command&&i.key_pressed(egui::Key::Z)){self.history(ctx.input(|i|i.modifiers.shift));}
         if ctx.input(|i|i.modifiers.command&&i.key_pressed(egui::Key::Y)){self.history(true);}
         if ctx.input(|i|i.key_pressed(egui::Key::Escape)){self.cancel_draft();}
@@ -758,7 +759,7 @@ impl eframe::App for App{
                 },
                 Tab::Plan=>{ui.horizontal(|ui|{ui.checkbox(&mut self.show_marks,"粒マーカー表示");if ui.add_enabled(!self.plan_busy,egui::Button::new("画像全体から粒を検出")).clicked(){self.auto_plan(ctx);}for(t,n)in[(Tool::Inside,"内部粒 +1"),(Tool::Edge,"境界粒 +0.5"),(Tool::RemoveMark,"マーカー削除")]{if ui.selectable_label(self.tool==t,n).clicked(){self.choose_tool(t);self.show_marks=true;}}
                     if ui.button("計数終了").clicked(){self.choose_tool(Tool::Free);}
-                    if ui.button("リセット").clicked(){self.checkpoint();if let Some(p)=&mut self.p{p.marks.clear();p.plan_stale=false;p.plan_origin="manual".into();p.plan_verified_saved=false;}self.revision=self.revision.wrapping_add(1);self.plan_verified=false;}
+                    if ui.button("リセット").clicked(){self.checkpoint();if let Some(p)=&mut self.p{p.marks=Arc::new(vec![]);p.plan_stale=false;p.plan_origin="manual".into();p.plan_verified_saved=false;}self.revision=self.revision.wrapping_add(1);self.plan_verified=false;}
                     if ui.add_enabled(!self.plan_busy&&self.p.as_ref().is_some_and(|p|!p.marks.is_empty()&&!p.plan_stale),egui::Button::new("目視確認済みにする")).clicked(){self.plan_verified=true;if let Some(p)=&mut self.p{p.plan_verified_saved=true;}self.mark_dirty();self.choose_tool(Tool::Free);}
                     for(k,n)in[("csv","CSV＋JPG出力"),("xlsx","XLSX＋JPG新規出力"),("append","既存XLSXに追記")]{if ui.button(n).clicked(){self.export(ctx,k,true);}}
                 });if let Some(p)=&self.p{let m=report::plan_metrics(p.width,p.height,p.marks.iter().filter(|m|!m.edge).count(),p.marks.iter().filter(|m|m.edge).count(),p.calibration.map(|c|report::Calibration{x:c[0],y:c[1]}));ui.label(format!("内部 {} ｜ 境界 {} ｜ 換算粒数 {} ｜ 平均粒径 {} ｜ {}",m.inside,m.edge,m.effective,m.ecd.map(|v|format!("{v:.2}")).unwrap_or("—".into()),if p.plan_stale{"粒界変更あり：再検出してください"}else if self.plan_verified{"確認済み"}else{"未確認"}));}},
@@ -803,7 +804,7 @@ impl eframe::App for App{
                 stroke_path(&painter,&points,draft_pen);
             }
             if self.show_intercepts{for r in &self.rows{let(a,b)=if r.vertical{(Point{x:r.position,y:0.},Point{x:r.position,y:f64::from(p.height)})}else{(Point{x:0.,y:r.position},Point{x:f64::from(p.width),y:r.position})};painter.line_segment([screen(a),screen(b)],egui::Stroke::new(1.5_f32,if r.vertical{Color32::from_rgb(66,197,255)}else{Color32::from_rgb(255,220,72)}));for &h in &r.hits{let q=if r.vertical{Point{x:r.position,y:h}}else{Point{x:h,y:r.position}};painter.circle_filled(screen(q),3.,Color32::from_rgb(255,64,64));painter.circle_stroke(screen(q),3.,egui::Stroke::new(1.0_f32,Color32::WHITE));}}}
-            if self.show_marks{for m in &p.marks{painter.circle_filled(screen(Point{x:m.x,y:m.y}),4.,if m.edge{Color32::GOLD}else{Color32::GREEN});}}
+            if self.show_marks&&!p.plan_stale{for m in p.marks.iter(){painter.circle_filled(screen(Point{x:m.x,y:m.y}),4.,if m.edge{Color32::GOLD}else{Color32::GREEN});}}
             if self.tool==Tool::Free{
                 if response.drag_started_by(egui::PointerButton::Primary){self.draft.clear();if let Some(pos)=response.interact_pointer_pos(){let q=world(pos);if self.p.as_ref().is_some_and(|p|p.in_bounds(q)){self.draft.push(self.snap_point(q));}}}
                 if response.dragged_by(egui::PointerButton::Primary){if let Some(pos)=response.interact_pointer_pos(){let q=world(pos);if !self.draft.is_empty()&&self.p.as_ref().is_some_and(|p|p.in_bounds(q))&&self.draft.last().is_some_and(|a|(a.x-q.x).hypot(a.y-q.y)>0.3){self.draft.push(q);}}}
@@ -852,4 +853,29 @@ fn main(){
         let canvas=doc.get_element_by_id("grain_canvas").unwrap().dyn_into::<web_sys::HtmlCanvasElement>().unwrap();
         eframe::WebRunner::new().start(canvas,eframe::WebOptions::default(),Box::new(|_|Ok(Box::new(App::new())))).await.expect("web startup failed");
     });
+}
+
+#[cfg(test)]mod native_ui_tests{
+ use super::*;
+ #[test]fn polyline_vertex_undo_redo(){
+    let mut a=App::new();a.p=Some(Project::new("test.bmp".into(),"id".into(),100,100));a.tool=Tool::Polyline;a.snap=false;
+    for p in [Point{x:10.,y:10.},Point{x:20.,y:20.},Point{x:30.,y:20.}]{a.click(p);}
+    a.finish();assert_eq!(a.p.as_ref().unwrap().strokes.len(),1);a.history(false);
+    assert_eq!(a.p.as_ref().unwrap().strokes.len(),0);assert_eq!(a.draft.len(),2);a.history(true);assert_eq!(a.p.as_ref().unwrap().strokes.len(),1);
+    a.dirty=false;
+ }
+ #[test]fn legacy_workspace_roundtrip(){
+    let mut a=App::new();let mut p=Project::new("test.bmp".into(),"oldhash".into(),100,100);
+    p.source=json!({"name":"test.bmp","fingerprint":"test","width":100,"height":100});p.calibration=Some([0.5,0.6]);p.cal_label="手動入力".into();p.plan_stale=true;
+    Arc::make_mut(&mut p.marks).push(Mark{x:20.,y:30.,edge:true});
+    Arc::make_mut(&mut p.strokes).push(Stroke{points:vec![Point{x:10.,y:10.},Point{x:20.,y:20.}],width:3.,color:"#ff3030".into(),opacity:0.8});
+    a.p=Some(p);let v=a.snapshot().unwrap();assert_eq!(v["format"],"graintracer-manual");
+    a.restore_workspace(&serde_json::to_vec(&v).unwrap()).unwrap();let p=a.p.as_ref().unwrap();assert_eq!(p.strokes.len(),1);assert!(p.plan_stale);assert_eq!(p.calibration,Some([0.5,0.6]));
+    a.dirty=false;
+ }
+ #[test]fn round_join_raster_is_connected(){
+    let mut im=RgbaImage::from_pixel(64,64,Rgba([0,0,0,255]));
+    raster_stroke(&mut im,&[(10.,10.),(32.,32.),(55.,12.)],10.,[100,200,0,128]);
+    let p=im.get_pixel(32,31);assert!((49..=51).contains(&p[0]));assert!((99..=101).contains(&p[1]));
+ }
 }
