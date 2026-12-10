@@ -6,6 +6,8 @@ pub mod report;
 pub mod native_image;
 #[cfg(not(target_arch="wasm32"))]
 pub mod native_vsi;
+#[cfg(not(target_arch="wasm32"))]
+pub mod native_tiff;
 use measure::Stroke;
 use serde::Serialize;
 
