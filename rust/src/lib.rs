@@ -2,6 +2,7 @@ pub mod measure;
 pub mod pixels;
 pub mod bitmap;
 pub mod report;
+pub mod workspace;
 #[cfg(not(target_arch="wasm32"))]
 pub mod native_image;
 #[cfg(not(target_arch="wasm32"))]
