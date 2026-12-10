@@ -1,23 +1,27 @@
-# GrainTracer Manual Rust — two independent frontends
+# GrainTracer Manual Rust — native-first migration
 
-Branch rust-rewrite retains the legacy source and main remains untouched. Windows is now a native Rust executable using eframe/egui + OpenGL. It does not use a browser, a WebView, a local HTTP server, HTML, JavaScript, or WASM at runtime. The web build uses the original v0.2.20-alpha HTML/CSS with Rust/WASM kernels. Both targets use the same Rust measurement and reporting modules.
+Branch rust-rewrite retains the original main HTML/JS as a reference. Windows is a native Rust executable using eframe/egui + OpenGL, with no browser, WebView, local HTTP server, HTML, JavaScript or WASM at runtime. Browser distribution continues to use the original v0.2.20-alpha HTML/CSS with Rust/WASM kernels. The native-first modules are intended for later reuse in WASM. main and the existing Pages deployment are unchanged.
 
-## Windows (native)
-
+## Windows
 ```powershell
 cd rust
 cargo test
 cargo run --release --bin graintracer-rust
 ```
 
-The artifact is graintracer-rust-windows-native, containing graintracer-rust.exe. It opens a standalone native window. The old rust/desktop localhost launcher is retained only as historical reference and is excluded from CI and distribution.
+Release artifact: graintracer-rust-windows-native / graintracer-rust.exe. The GUI subsystem hides the console. UI supports Japanese system fonts, light/dark themes and text size. The old rust/desktop launcher is historical and excluded from distribution.
 
-Native UI recreates the eight Japanese ribbon tabs, dark palette, drawing, width editing, layer display, calibration, intercept and planimetric controls. Japanese font fallback uses fonts installed in Windows; no font is bundled. Native appearance is a reconstruction, not pixel-identical HTML/CSS. Uses Rust file dialogs, BMP/PNG/JPEG/TIFF/WebP reading, OpenGL preview, history, image quality adjustment, sampled BMP row reads, Rust JSON/CSV/JPG/new XLSX export. Planimetry runs on a background Rust thread. Native BMP preview and result image decode directly from source file in bounded rows, not full-image allocation. Other formats retain 128 MiB input / 24 MP full-decode limits.
+### Native-first changes
+- VSI/ETS, uncompressed/JPEG/JPEG2000 tiles (hayro-jpeg2000), single-plane 8-bit gray/RGB. Shared 128 MiB decoded tile LRU. BMP and classic TIFF uncompressed 8-bit gray/RGB strip-based region reads. OME metadata calibration. Large images use bounded previews and delayed background viewport detail reads, with stale results rejected by source/rectangle/quality key. Region rendering supports original-coordinate measurement.
+- Round caps and joins using lyon stroke tessellation, including draft geometry; numeric stepper buttons; ribbon spacing, group captions and selected-tab underline adapted from main CSS.
+- Source identity sampling compatible with main (first/middle/last 64 KiB plus dimensions/depth); legacy full hash retained for import of previous native JSON. Project JSON uses graintracer-manual formatVersion 1. Per-image autosave and global brush/quality settings under LOCALAPPDATA/GrainTracerManual. Stroke history uses shared immutable arrays (500 entries, polyline vertex undo).
+- Planimetric stale/verified/origin state, source and calibration labels, per-line/aggregate measurements. Uncalibrated output warning. 17-column intercept and 20-column plan CSV, paired JPG, VSI-name-based filenames. New XLSX layout uses same columns and package-level styling; active visible worksheet append preserves unchanged XML/media parts and prior images, checks sheet protection, image anchors and row limits; original workbook is not overwritten.
+- Automated tests added for source fingerprint, TIFF strip reading, OME calibration, report columns/overrides, XLSX consecutive append, project JSON roundtrip, polyline undo and round join raster.
 
-**Native gaps:** real VSI/ETS/JPEG2000 compatibility validation, high-resolution viewport tiles, large TIFF partial decoding and automatic metadata calibration, browser JSON compatibility and persistent autosave/preferences, existing XLSX append, SVG/PNG exports, exact annotation/report formatting and paired export, some UI and status behavior. Native is still alpha; do not use as the production replacement before real-image parity checks.
+### Verification and limitations
+This is still an alpha. Code changes are not proof of successful CI or real-image compatibility. Confirm latest Windows CI, test actual microscope VSI/OME-TIFF, existing user XLSX files, workspace roundtrip between browsers/native, and zoom/pan with real images before production use. Native appearance is a recreation and cannot be claimed pixel identical; some controls, tab layout, interaction and JPG annotation details still differ. Native SVG/composite/transparent PNG exports, drag/drop, recursive folder discovery, full viewport caching/cancellation refinements and browser portability of the newly added native modules remain pending. Compressed TIFF/BigTIFF and multi-plane ETS are outside original supported partial-read format. The 128 MiB input/24 MP cap remains for other full-decode formats. No performance figures are claimed without benchmarks.
 
-## Browser (same original HTML/CSS)
-
+## Browser
 ```sh
 cd rust
 rustup target add wasm32-unknown-unknown
@@ -29,14 +33,4 @@ cd dist
 python -m http.server 8080
 ```
 
-Open http://localhost:8080. Host the full dist folder on HTTPS for browser distribution. The browser artifact is graintracer-rust-web. Existing GitHub Pages deployment is not changed.
-
-Rust/WASM paths: intercept calculation, full-image planimetry in a module Worker, planimetric metrics, brightness/contrast/saturation/sharpness, color suggestions, line distance, BMP header parsing, bounded BMP/TIFF row sampling, CSV quoting/encoding, sampled SHA-256 source identity. The build preserves the original UI prefix exactly.
-
-The browser shell still uses JavaScript for DOM events, browser file APIs, Canvas, project state, storage, TIFF metadata parsing, VSI/ETS/JPEG2000, and export composition/OOXML workbook editing. Existing behavior is kept to avoid dropping features; migration is not complete. Generated wasm-bindgen glue will remain even after further migration.
-
-## Verification
-
-Independent web and Windows CI jobs: native Rust tests/build, WASM build, legacy fixture comparison, pixel/report/hash comparison, Chromium smoke tests of all eight ribbon layouts, BMP load, tracing and measurement. No measured speed or memory improvement is claimed. Native UI and real VSI/workbook parity still require verification.
-
-Native VSI alpha: choose a .vsi or .ets file in the image dialog, or choose the parent directory containing the .vsi and _name_/stack*/ ETS companions. Select a stack and retry if necessary. The reader supports single-plane 8-bit grayscale/RGB, uncompressed, JPEG and JPEG2000 tiles (hayro-jpeg2000), with bounded disk reads and pyramid preview. Calibration is only applied when metadata and geometry are consistent and origin is known. Unknown geometry is flagged; verify before measurement. Synthetic uncompressed ETS test added; compressed tiles and actual microscope specimens still require validation. Windows release uses the GUI subsystem, forces dark theme and reports startup errors in a dialog.
+Host the entire dist folder over HTTPS for distribution. Original browser HTML/CSS is preserved. Existing Rust/WASM paths include intercept, planimetry Worker, statistics, pixel quality, color suggestions, distance, BMP header, BMP/TIFF row sampling, CSV encoding, SHA-256 identity. Browser shell still uses original JavaScript for DOM, file APIs, rendering, state, storage, TIFF/VSI metadata, ETS/JPEG2000, report assembly and workbook editing. The new native-first functions are not all connected to the browser yet.
