@@ -61,3 +61,17 @@ impl TiffSource{
  pub fn preview(&self,max:u32)->Result<RgbaImage,String>{self.region(0,0,self.width,self.height,max)}
 }
 #[cfg(test)]mod tests{use super::*;#[test]fn ome_units(){assert_eq!(ome_calibration(r#"<OME><Image><Pixels SizeX="10" SizeY="20" PhysicalSizeX="500" PhysicalSizeY="0.5" PhysicalSizeXUnit="nm" PhysicalSizeYUnit="µm"/></Image></OME>"#,10,20),Some([0.5,0.5]));}}
+
+#[cfg(test)]
+mod file_tests{
+ use super::*;
+ #[test]fn uncompressed_strips_region(){
+  // Little-endian 3x2 grayscale TIFF, two rows in two strips.
+  let tags=[(256u16,4u16,1u32,3u32),(257,4,1,2),(258,3,1,8),(259,3,1,1),(262,3,1,1),(273,4,2,134),(277,3,1,1),(278,4,1,1),(279,4,2,142),(284,3,1,1)];
+  let mut b=vec![0u8;156];b[..2].copy_from_slice(b"II");b[2..4].copy_from_slice(&42u16.to_le_bytes());b[4..8].copy_from_slice(&8u32.to_le_bytes());b[8..10].copy_from_slice(&(tags.len() as u16).to_le_bytes());
+  for(i,(tag,t,n,v))in tags.into_iter().enumerate(){let p=10+i*12;b[p..p+2].copy_from_slice(&tag.to_le_bytes());b[p+2..p+4].copy_from_slice(&t.to_le_bytes());b[p+4..p+8].copy_from_slice(&n.to_le_bytes());b[p+8..p+12].copy_from_slice(&v.to_le_bytes());}
+  b[134..138].copy_from_slice(&150u32.to_le_bytes());b[138..142].copy_from_slice(&153u32.to_le_bytes());b[142..146].copy_from_slice(&3u32.to_le_bytes());b[146..150].copy_from_slice(&3u32.to_le_bytes());b[150..156].copy_from_slice(&[1,2,3,4,5,6]);
+  let path=std::env::temp_dir().join(format!("graintracer-tiff-{}.tif",std::process::id()));std::fs::write(&path,b).unwrap();
+  let s=TiffSource::open(&path).unwrap();assert_eq!((s.width,s.height),(3,2));let im=s.region(1,0,2,2,2).unwrap();assert_eq!(im.get_pixel(0,0).0,[2,2,2,255]);assert_eq!(im.get_pixel(1,1).0,[6,6,6,255]);std::fs::remove_file(path).unwrap();
+ }
+}
