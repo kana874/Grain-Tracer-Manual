@@ -83,7 +83,7 @@ function planCsvRows(src,marks,cal,meta,jpg){
  const inside=marks.filter(m=>m.kind==="inside").length,edge=marks.filter(m=>m.kind==="edge").length;
  return JSON.parse(rust.plan_report(src.width,src.height,inside,edge,JSON.stringify(cal),cal?.label??"未校正",meta.origin,!!meta.verified,jpg.width,jpg.height))
 }`);
-replaceRange("function snap(p)","function strokeOpacity(",`function snap(p){return !$("snap").checked?{...p}:JSON.parse(rust.snap_endpoint(JSON.stringify(strokes),p.x,p.y,10/zoom))}`);
+replaceRange("function snap(p)","function strokeOpacity(",`let snapTrace=null,snapIndex=null;function snap(p){if(!$("snap").checked)return {...p};if(snapTrace!==strokes||!snapIndex){snapIndex?.free();snapIndex=new rust.EndpointIndex(JSON.stringify(strokes));snapTrace=strokes;}return JSON.parse(snapIndex.snap(p.x,p.y,10/zoom))}`);
 replaceRange("function validate(p)","$(\"image\").onchange=",`function validate(p){if(!source)throw Error("先に同じ元画像を開いてください");try{return JSON.parse(rust.workspace_validate(JSON.stringify(p),source.fingerprint,source.width,source.height))}catch(e){throw rustError(e)}}`);
 replaceRange("const XLSX_NS=","async function exportResults(",`const XLSX_MIME="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 function runExportKernel(kind,args){
