@@ -34,7 +34,9 @@ pub fn validate_workspace_json(project:&str,fingerprint:&str,w:u32,h:u32)->Resul
     if p["source"]["fingerprint"].as_str()!=Some(fingerprint)||p["source"]["width"].as_u64()!=Some(w as u64)||p["source"]["height"].as_u64()!=Some(h as u64){return Err("先に同じ元画像を開いてください".into());}
     let mut normalized=Vec::new();
     for v in p["strokes"].as_array().unwrap(){
-        let mut s:Stroke=serde_json::from_value(v.clone()).map_err(|_|"不正な描画データ")?;
+        let mut v=v.clone();
+        if !v["opacity"].as_f64().is_some_and(|v|v.is_finite()){if let Some(o)=v.as_object_mut(){o.insert("opacity".into(),Value::from(1.));}}
+        let mut s:Stroke=serde_json::from_value(v).map_err(|_|"不正な描画データ")?;
         if s.color.len()!=7||!s.color.starts_with('#')||!s.color[1..].bytes().all(|b|b.is_ascii_hexdigit())||!(1. ..=100.).contains(&s.width)||s.points.len()<2||s.points.iter().any(|p|!p.x.is_finite()||!p.y.is_finite()||p.x<0.||p.y<0.||p.x>w as f64||p.y>h as f64){return Err("不正な描画データ".into());}
         s.opacity=s.opacity.clamp(0.,1.);normalized.push(s);
     }
@@ -138,12 +140,22 @@ mod web {
     }
     #[wasm_bindgen]
     pub fn macro_m_intercept(um:f64)->Option<f64>{(um.is_finite()&&um>0.).then(||measure::macro_intercept(um))}
+    // Build an endpoint index only when the immutable browser stroke list changes.
     #[wasm_bindgen]
-    pub fn snap_endpoint(strokes:&str,x:f64,y:f64,d:f64)->Result<String,JsValue>{
-        let s:Vec<Stroke>=serde_json::from_str(strokes).map_err(|e|JsValue::from_str(&e.to_string()))?;
-        let mut best=measure::Point{x,y};let mut d=d;
-        for line in s{for q in line.points.first().into_iter().chain(line.points.last()){let n=(q.x-x).hypot(q.y-y);if n<d{d=n;best=*q;}}}
-        serde_json::to_string(&best).map_err(|e|JsValue::from_str(&e.to_string()))
+    pub struct EndpointIndex { points:Vec<measure::Point> }
+    #[wasm_bindgen]
+    impl EndpointIndex {
+        #[wasm_bindgen(constructor)]
+        pub fn new(strokes:&str)->Result<EndpointIndex,JsValue>{
+            let s:Vec<Stroke>=serde_json::from_str(strokes).map_err(|e|JsValue::from_str(&e.to_string()))?;
+            let points=s.iter().flat_map(|line|line.points.first().into_iter().chain(line.points.last())).copied().collect();
+            Ok(Self{points})
+        }
+        pub fn snap(&self,x:f64,y:f64,d:f64)->Result<String,JsValue>{
+            let mut best=measure::Point{x,y};let mut d=d;
+            for q in &self.points{let n=(q.x-x).hypot(q.y-y);if n<d{d=n;best=*q;}}
+            serde_json::to_string(&best).map_err(|e|JsValue::from_str(&e.to_string()))
+        }
     }
 
 }
