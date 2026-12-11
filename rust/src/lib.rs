@@ -26,6 +26,20 @@ pub fn plan_json(strokes:&str,w:u32,h:u32)->Result<String,String>{
     let marks=measure::plan_components(&strokes,w,h)?;
     serde_json::to_string(&marks.into_iter().map(|m|LegacyMark{x:m.x,y:m.y,kind:if m.edge{"edge"}else{"inside"}}).collect::<Vec<_>>()).map_err(|e|e.to_string())
 }
+/// Normalize and validate source-bound traces identically in all browser sessions.
+pub fn validate_workspace_json(project:&str,fingerprint:&str,w:u32,h:u32)->Result<String,String>{
+    use serde_json::Value;
+    let p:Value=serde_json::from_str(project).map_err(|e|e.to_string())?;
+    if p["format"]!="graintracer-manual"||p["formatVersion"]!=1||!p["strokes"].is_array(){return Err("未対応のJSON形式です".into());}
+    if p["source"]["fingerprint"].as_str()!=Some(fingerprint)||p["source"]["width"].as_u64()!=Some(w as u64)||p["source"]["height"].as_u64()!=Some(h as u64){return Err("先に同じ元画像を開いてください".into());}
+    let mut normalized=Vec::new();
+    for v in p["strokes"].as_array().unwrap(){
+        let mut s:Stroke=serde_json::from_value(v.clone()).map_err(|_|"不正な描画データ")?;
+        if s.color.len()!=7||!s.color.starts_with('#')||!s.color[1..].bytes().all(|b|b.is_ascii_hexdigit())||!(1. ..=100.).contains(&s.width)||s.points.len()<2||s.points.iter().any(|p|!p.x.is_finite()||!p.y.is_finite()||p.x<0.||p.y<0.||p.x>w as f64||p.y>h as f64){return Err("不正な描画データ".into());}
+        s.opacity=s.opacity.clamp(0.,1.);normalized.push(s);
+    }
+    serde_json::to_string(&normalized).map_err(|e|e.to_string())
+}
 #[cfg(target_arch="wasm32")]
 mod web {
     use super::*;
@@ -77,4 +91,61 @@ mod web {
         let t=(((px-ax)*dx+(py-ay)*dy)/if l==0.0{1.0}else{l}).clamp(0.0,1.0);
         (px-ax-t*dx).hypot(py-ay-t*dy)
     }
+    #[wasm_bindgen]
+    pub fn plan_components_with_progress(strokes:&str,w:u32,h:u32,callback:&js_sys::Function)->Result<String,JsValue>{
+        let trace:Vec<Stroke>=serde_json::from_str(strokes).map_err(|e|JsValue::from_str(&e.to_string()))?;
+        let marks=measure::plan_components_progress(&trace,w,h,|p|callback.call1(&JsValue::NULL,&JsValue::from_f64(p as f64/100.)).is_ok()).map_err(|e|JsValue::from_str(&e))?;
+        serde_json::to_string(&marks.into_iter().map(|m|LegacyMark{x:m.x,y:m.y,kind:if m.edge{"edge"}else{"inside"}}).collect::<Vec<_>>()).map_err(|e|JsValue::from_str(&e.to_string()))
+    }
+    #[wasm_bindgen]
+    pub fn workspace_validate(project:&str,fingerprint:&str,w:u32,h:u32)->Result<String,JsValue>{validate_workspace_json(project,fingerprint,w,h).map_err(|e|JsValue::from_str(&e))}
+    #[wasm_bindgen]
+    pub fn boundary_svg(strokes:&str,w:u32,h:u32)->Result<Vec<u8>,JsValue>{
+        let s:Vec<Stroke>=serde_json::from_str(strokes).map_err(|e|JsValue::from_str(&e.to_string()))?;
+        boundary_export::svg(&s,w,h).map_err(|e|JsValue::from_str(&e))
+    }
+    #[wasm_bindgen]
+    pub fn boundary_png(rgba:&[u8],dw:u32,dh:u32,strokes:&str,w:u32,h:u32)->Result<Vec<u8>,JsValue>{
+        if dw==0||dh==0||u64::from(dw)*u64::from(dh)>25_000_000{return Err(JsValue::from_str("PNG寸法上限"));}
+        let s:Vec<Stroke>=serde_json::from_str(strokes).map_err(|e|JsValue::from_str(&e.to_string()))?;
+        let im=image::RgbaImage::from_raw(dw,dh,rgba.to_vec()).ok_or_else(||JsValue::from_str("RGBAサイズ不正"))?;
+        boundary_export::png(im,&s,w,h).map_err(|e|JsValue::from_str(&e))
+    }
+    #[wasm_bindgen]
+    pub fn report_xlsx(rows:&str,jpg:&[u8],w:u32,h:u32,title:&str,existing:&[u8])->Result<Vec<u8>,JsValue>{
+        let rows:Vec<Vec<String>>=serde_json::from_str(rows).map_err(|e|JsValue::from_str(&e.to_string()))?;
+        let r=if existing.is_empty(){xlsx_append::new_workbook(&rows,jpg,[w,h],title)}else{xlsx_append::append(existing,&rows,jpg,[w,h],title)};
+        r.map_err(|e|JsValue::from_str(&e))
+    }
+    #[wasm_bindgen]
+    pub fn intercept_report(rows:&str,overrides:&str,cal:&str,label:&str,gap:f64,w:u32,h:u32)->Result<String,JsValue>{
+        let rows:Vec<measure::Intercept>=serde_json::from_str(rows).map_err(|e|JsValue::from_str(&e.to_string()))?;
+        let overrides:[Option<f64>;6]=serde_json::from_str(overrides).map_err(|e|JsValue::from_str(&e.to_string()))?;
+        let cal:Option<report::Calibration>=serde_json::from_str(cal).map_err(|e|JsValue::from_str(&e.to_string()))?;
+        serde_json::to_string(&report::intercept_rows(&rows,overrides,cal,label,gap,[w,h])).map_err(|e|JsValue::from_str(&e.to_string()))
+    }
+    #[wasm_bindgen]
+    pub fn plan_report(w:u32,h:u32,inside:u32,edge:u32,cal:&str,label:&str,origin:&str,verified:bool,dw:u32,dh:u32)->Result<String,JsValue>{
+        let cal:Option<report::Calibration>=serde_json::from_str(cal).map_err(|e|JsValue::from_str(&e.to_string()))?;
+        serde_json::to_string(&report::plan_rows(w,h,inside as usize,edge as usize,cal,label,origin,verified,[dw,dh])).map_err(|e|JsValue::from_str(&e.to_string()))
+    }
+    #[wasm_bindgen]
+    pub fn mean_length(rows:&str)->Result<Option<f64>,JsValue>{
+        #[derive(serde::Deserialize)]struct Row{used:f64,actual:f64,unresolved:bool}
+        let r:Vec<Row>=serde_json::from_str(rows).map_err(|e|JsValue::from_str(&e.to_string()))?;
+        let n=r.iter().map(|r|r.used).sum::<f64>();
+        Ok((n>0.&&!r.iter().any(|r|r.unresolved)).then(||r.iter().map(|r|r.actual).sum::<f64>()/n))
+    }
+    #[wasm_bindgen]
+    pub fn macro_m_intercept(um:f64)->Option<f64>{(um.is_finite()&&um>0.).then(||measure::macro_intercept(um))}
+    #[wasm_bindgen]
+    pub fn snap_endpoint(strokes:&str,x:f64,y:f64,d:f64)->Result<String,JsValue>{
+        let s:Vec<Stroke>=serde_json::from_str(strokes).map_err(|e|JsValue::from_str(&e.to_string()))?;
+        let mut best=measure::Point{x,y};let mut d=d;
+        for line in s{for q in line.points.first().into_iter().chain(line.points.last()){let n=(q.x-x).hypot(q.y-y);if n<d{d=n;best=*q;}}}
+        serde_json::to_string(&best).map_err(|e|JsValue::from_str(&e.to_string()))
+    }
+
 }
+
+#[cfg(test)]mod workspace_validation_tests{use super::*;#[test]fn rejects_wrong_source_and_normalizes(){let p=r##"{"format":"graintracer-manual","formatVersion":1,"source":{"fingerprint":"x","width":100,"height":100},"strokes":[{"color":"#ff0000","width":2,"opacity":2,"points":[{"x":0,"y":0},{"x":1,"y":1}]}]}"##;assert!(validate_workspace_json(p,"y",100,100).is_err());let out:Vec<Stroke>=serde_json::from_str(&validate_workspace_json(p,"x",100,100).unwrap()).unwrap();assert_eq!(out[0].opacity,1.);}}
