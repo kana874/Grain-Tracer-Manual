@@ -143,6 +143,10 @@ impl EtsSource{
   }
  }
  pub fn region(&self,x:u32,y:u32,w:u32,h:u32,max:u32)->Result<RgbaImage,String>{
+  self.region_cancel(x,y,w,h,max,||false)
+ }
+ pub fn region_cancel(&self,x:u32,y:u32,w:u32,h:u32,max:u32,cancel:impl Fn()->bool)->Result<RgbaImage,String>{
+  if cancel(){return Err("読み込みをキャンセルしました".into());}
   if w==0||h==0||max==0||x>=self.width||y>=self.height||w>self.width-x||h>self.height-y{return Err("ETS範囲不正".into());}
   let scale=1.0_f64.min(f64::from(max)/f64::from(w)).min(f64::from(max)/f64::from(h));let target=(1.0/scale).log2().floor() as u32;
   let (&level,g)=self.levels.range(..=target).next_back().or_else(||self.levels.first_key_value()).ok_or("ETSレベルなし")?;
@@ -154,7 +158,7 @@ impl EtsSource{
   if u64::from(dw)*u64::from(dh)>25_000_000{return Err("ETS出力上限".into());}
   let mut out=RgbaImage::from_pixel(dw,dh,Rgba([self.bg[0],self.bg[1],self.bg[2],255]));let mut f=File::open(&self.path).map_err(|e|e.to_string())?;
   if f.metadata().map_err(|e|e.to_string())?.len()!=self.size{return Err("元ETSサイズ変更".into());}
-  for ty in ya..=yb{for tx in xa..=xb{
+  for ty in ya..=yb{for tx in xa..=xb{if cancel(){return Err("読み込みをキャンセルしました".into());}
    let Some(t)=g.tiles.get(&(tx,ty))else{continue;};let im=self.tile(&mut f,t)?;
    let left=(f64::from(tx)*f64::from(self.tw)+ox)*factor;let top=(f64::from(ty)*f64::from(self.th)+oy)*factor;
    let sx=f64::from(dw)/f64::from(w);let sy=f64::from(dh)/f64::from(h);
