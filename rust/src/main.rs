@@ -441,6 +441,7 @@ impl App{
     }
     #[cfg(not(target_arch="wasm32"))]
     fn request_detail(&mut self,ctx:&egui::Context,rect:Rect){
+        if self.loading{return;}
         let Some(p)=&self.p else{return;};let Some(im)=&self.image else{return;};
         let needed=(self.bmp.is_some()||self.ets.is_some()||self.tiff.is_some())&&self.zoom>1.15*(im.width() as f32/p.width as f32).min(im.height() as f32/p.height as f32);
         if !needed{self.detail_cancel.store(true,Ordering::Relaxed);self.detail=None;self.detail_target=None;self.detail_level=None;return;}
@@ -720,15 +721,17 @@ impl eframe::App for App{
             #[cfg(not(target_arch="wasm32"))] Message::VsiChoices(choices)=>{self.vsi_choices=choices;self.vsi_choice=0;self.open_vsi_choice(ctx);},
             #[cfg(not(target_arch="wasm32"))] Message::Vsi(name,hash,source,preview)=>self.load_vsi(ctx,name,hash,source,preview),
             #[cfg(not(target_arch="wasm32"))] Message::Tiff(name,hash,source,preview)=>self.load_tiff(ctx,name,hash,source,preview),
-            Message::Detail(key,result)=>{self.detail_inflight=false;if self.detail_target.as_ref()==Some(&key){match result{Ok(im)=>{let(w,h)=im.dimensions();let c=egui::ColorImage::from_rgba_unmultiplied([w as usize,h as usize],im.as_raw());self.detail=Some(DetailView{key,texture:ctx.load_texture("detail",c,egui::TextureOptions::LINEAR)});},Err(e)=>{self.detail_failed=Some(key);self.status=format!("詳細表示失敗：{e}");}}}},
-            Message::Plan(rev,result)=>{self.plan_busy=false;self.plan_progress=0;if rev==self.revision{match result{Ok(m)=>{self.mark_dirty();{let p=self.p.as_mut().unwrap();p.marks=Arc::new(m);p.plan_stale=false;p.plan_origin="auto".into();p.plan_verified_saved=false;}self.status="求積法：暫定検出完了（目視確認してください）".into();},Err(e)=>self.status=e}}}}}
+            Message::Detail(key,result)=>{self.detail_inflight=false;if self.detail_target.as_ref()==Some(&key){match result{Ok(im)=>{let(w,h)=im.dimensions();let c=egui::ColorImage::from_rgba_unmultiplied([w as usize,h as usize],im.as_raw());#[cfg(not(target_arch="wasm32"))]
+                {self.detail_level=self.ets.as_ref().map(|s|s.detail_level(key.rect[2],key.rect[3],2048));}
+                self.detail=Some(DetailView{key,texture:ctx.load_texture("detail",c,egui::TextureOptions::LINEAR)});},Err(e)=>{self.detail_failed=Some(key);self.status=format!("詳細表示失敗：{e}");}}}},
+            Message::Plan(rev,result)=>{self.plan_busy=false;self.plan_progress=0;if rev==self.revision&&!self.plan_cancel.load(Ordering::Relaxed){match result{Ok(m)=>{self.mark_dirty();{let p=self.p.as_mut().unwrap();p.marks=Arc::new(m);p.plan_stale=false;p.plan_origin="auto".into();p.plan_verified_saved=false;}self.status="求積法：暫定検出完了（目視確認してください）".into();},Err(e)=>self.status=e}}}}}
         #[cfg(not(target_arch="wasm32"))]
         {let paths=ctx.input(|i|i.raw.dropped_files.iter().filter_map(|f|f.path.clone()).collect::<Vec<_>>());if !paths.is_empty(){self.start_paths(ctx,paths);}}
         let old_visibility=(self.show_intercepts,self.show_marks);
         let old_ribbon=(self.tab,self.collapsed);
         if ctx.input(|i|i.modifiers.command&&i.key_pressed(egui::Key::Z)){self.history(ctx.input(|i|i.modifiers.shift));}
         if ctx.input(|i|i.modifiers.command&&i.key_pressed(egui::Key::Y)){self.history(true);}
-        if ctx.input(|i|i.key_pressed(egui::Key::Escape)){if self.loading{self.cancel_load();}else if self.plan_busy{self.plan_cancel.store(true,Ordering::Relaxed);}else{self.cancel_draft();}}
+        if ctx.input(|i|i.key_pressed(egui::Key::Escape)){if self.loading{self.cancel_load();}else if self.plan_busy{self.plan_cancel.store(true,Ordering::Relaxed);self.status="求積法をキャンセルしました".into();}else{self.cancel_draft();}}
         if ctx.input(|i|i.key_pressed(egui::Key::Enter))&&self.tool==Tool::Polyline{self.finish();}
         if ctx.input(|i|i.modifiers.command&&i.key_pressed(egui::Key::S)){self.export(ctx,"json",false);}
         if ctx.input(|i|i.modifiers.command&&i.key_pressed(egui::Key::F1)){self.collapsed=!self.collapsed;}
@@ -743,7 +746,7 @@ impl eframe::App for App{
             });
             ui.separator();
             egui::ScrollArea::horizontal().id_salt("tabs").show(ui,|ui|{
-                ui.horizontal(|ui|{for(t,n)in[(Tab::File,"ファイル"),(Tab::Draw,"描画"),(Tab::Edit,"線の編集"),(Tab::Display,"表示"),(Tab::Quality,"画質調整"),(Tab::Scale,"スケール設定"),(Tab::Intercept,"切片法"),(Tab::Plan,"求積法"),(Tab::Settings,"設定")]{let r=ribbon_tab(ui,n,self.tab==t);if r.clicked(){self.tab=t;self.collapsed=false;r.request_focus();}if r.double_clicked(){self.collapsed=true;}if r.has_focus(){let tabs=[Tab::File,Tab::Draw,Tab::Edit,Tab::Display,Tab::Quality,Tab::Scale,Tab::Intercept,Tab::Plan,Tab::Settings];let i=tabs.iter().position(|v|*v==t).unwrap_or(0);let next=ui.input(|v|if v.key_pressed(egui::Key::ArrowRight){Some((i+1)%tabs.len())}else if v.key_pressed(egui::Key::ArrowLeft){Some((i+tabs.len()-1)%tabs.len())}else if v.key_pressed(egui::Key::Home){Some(0)}else if v.key_pressed(egui::Key::End){Some(tabs.len()-1)}else{None});if let Some(i)=next{self.tab=tabs[i];self.collapsed=false;ui.memory_mut(|m|m.surrender_focus(r.id));self.ribbon_focus=true;}}if self.ribbon_focus&&self.tab==t{r.request_focus();self.ribbon_focus=false;}}if ui.button(if self.collapsed{"リボンを展開"}else{"リボンを折りたたむ"}).clicked(){self.collapsed=!self.collapsed;}});
+                ui.horizontal(|ui|{let focus_next=self.ribbon_focus;self.ribbon_focus=false;for(t,n)in[(Tab::File,"ファイル"),(Tab::Draw,"描画"),(Tab::Edit,"線の編集"),(Tab::Display,"表示"),(Tab::Quality,"画質調整"),(Tab::Scale,"スケール設定"),(Tab::Intercept,"切片法"),(Tab::Plan,"求積法"),(Tab::Settings,"設定")]{let r=ribbon_tab(ui,n,self.tab==t);if r.clicked(){self.tab=t;self.collapsed=false;r.request_focus();}if r.double_clicked(){self.collapsed=true;}if r.has_focus()&&!focus_next{let tabs=[Tab::File,Tab::Draw,Tab::Edit,Tab::Display,Tab::Quality,Tab::Scale,Tab::Intercept,Tab::Plan,Tab::Settings];let i=tabs.iter().position(|v|*v==t).unwrap_or(0);let next=ui.input(|v|if v.key_pressed(egui::Key::ArrowRight){Some((i+1)%tabs.len())}else if v.key_pressed(egui::Key::ArrowLeft){Some((i+tabs.len()-1)%tabs.len())}else if v.key_pressed(egui::Key::Home){Some(0)}else if v.key_pressed(egui::Key::End){Some(tabs.len()-1)}else{None});if let Some(i)=next{self.tab=tabs[i];self.collapsed=false;ui.memory_mut(|m|m.surrender_focus(r.id));self.ribbon_focus=true;ctx.request_repaint();}}if focus_next&&self.tab==t{r.request_focus();}}if ui.button(if self.collapsed{"リボンを展開"}else{"リボンを折りたたむ"}).clicked(){self.collapsed=!self.collapsed;}});
             });
             if self.loading{ui.horizontal(|ui|{ui.spinner();ui.label("画像／フォルダ読み込み中");if ui.button("読み込みをキャンセル").clicked(){self.cancel_load();}});}
             if self.collapsed{return;}
@@ -753,16 +756,20 @@ impl eframe::App for App{
             match self.tab{
                 Tab::File=>{ui.horizontal(|ui|{
                     ribbon_group(ui,"画像を開く",|ui|{
-                        if ui.button("画像を開く").clicked(){self.open(ctx,false);}
+                        if ui.add_enabled(!self.loading,egui::Button::new("画像を開く")).clicked(){self.open(ctx,false);}
                         #[cfg(not(target_arch="wasm32"))]
-                        {if ui.button("VSIフォルダを開く").clicked(){self.open_vsi_folder(ctx);}
+                        {if ui.add_enabled(!self.loading,egui::Button::new("VSIフォルダを開く")).clicked(){self.open_vsi_folder(ctx);}
                          if !self.vsi_choices.is_empty(){let label=self.vsi_choices.get(self.vsi_choice).map(vsi_choice_label).unwrap_or_default();let previous=self.vsi_choice;
-                            egui::ComboBox::from_id_salt("vsi_choice").width(260.).selected_text(label).show_ui(ui,|ui|{for(i,c)in self.vsi_choices.iter().enumerate(){ui.selectable_value(&mut self.vsi_choice,i,vsi_choice_label(c)).on_hover_text(c.ets.display().to_string());}});
+                            egui::ComboBox::from_id_salt("vsi_choice").width(260.).selected_text(label).show_ui(ui,|ui|{for(i,c)in self.vsi_choices.iter().enumerate(){let size=std::fs::metadata(&c.ets).map(|m|format!(" ({:.1} MiB)",m.len() as f64/1048576.)).unwrap_or_default();ui.selectable_value(&mut self.vsi_choice,i,format!("{}{size}",vsi_choice_label(c))).on_hover_text(c.ets.display().to_string());}});
                             if previous!=self.vsi_choice{self.open_vsi_choice(ctx);}if ui.button("選択画像を開く／再試行").clicked(){self.open_vsi_choice(ctx);}
                          }}
                     });ui.separator();
-                    ribbon_group(ui,"作業・出力",|ui|{if ui.button("作業を開く（JSON）").clicked(){self.open(ctx,true);}if ui.button("作業JSON保存").clicked(){self.export(ctx,"json",false);}for (k,n) in [("svg","SVG出力"),("png","合成PNG出力"),("mask","透過PNG出力")]{if ui.add_enabled(self.p.is_some()&&!self.loading,egui::Button::new(n)).clicked(){self.export_boundaries(ctx,k);}}});
-                });},
+                    ribbon_group(ui,"作業・出力",|ui|{if ui.add_enabled(!self.loading,egui::Button::new("作業を開く（JSON）")).clicked(){self.open(ctx,true);}if ui.button("作業JSON保存").clicked(){self.export(ctx,"json",false);}for (k,n) in [("svg","SVG出力"),("png","合成PNG出力"),("mask","透過PNG出力")]{if ui.add_enabled(self.p.is_some()&&!self.loading,egui::Button::new(n)).clicked(){self.export_boundaries(ctx,k);}}});
+                });
+                    #[cfg(not(target_arch="wasm32"))]
+                    if !self.vsi_choices.is_empty(){let matched=self.vsi_choices.iter().filter(|c|c.vsi.is_some()).count();ui.small(format!("検出画像 {} 件 ｜ 関連付け {} 件 ｜ ETS単体 {} 件",self.vsi_choices.len(),matched,self.vsi_choices.len()-matched));}
+                    if let Some(p)=&self.p{ui.small(format!("{} ｜ {:.1} MiB ｜ {} × {} px",p.name,p.source["size"].as_u64().unwrap_or(0) as f64/1048576.,p.width,p.height));}
+                },
                 Tab::Draw=>{ui.horizontal(|ui|{
                     ribbon_group(ui,"描画ツール",|ui|{for(t,n)in[(Tool::Free,"ペン"),(Tool::Polyline,"折れ線"),(Tool::Line,"直線"),(Tool::Erase,"線を削除"),(Tool::Pan,"移動")]{if ui.selectable_label(self.tool==t,n).clicked(){self.choose_tool(t);}}if ui.add_enabled(self.tool==Tool::Polyline&&self.draft.len()>1,egui::Button::new("折れ線確定")).clicked(){self.finish();}});
                     ui.separator();ribbon_group(ui,"新規線の設定",|ui|{
@@ -843,7 +850,7 @@ impl eframe::App for App{
                 ui.horizontal(|ui|{for(i,r)in rows.iter().enumerate(){ui.vertical(|ui|{ui.strong(format!("{}：{}",r.name,fmt(measure::mean_intercept(std::slice::from_ref(r),cal))));ui.small(format!("長さ {:.2} {} / 自動 {} / 統合 {}{}",r.length*cal[usize::from(r.vertical)],if calibrated{"µm"}else{"px"},self.rows[i].count,r.merged,if self.rows[i].overlap{" / 重なり"}else{""}));let mut n=r.count;if step_f64(ui,&mut n,0.,1e9,0.5){if let Some(p)=&mut self.p{p.overrides[i]=Some(n);}self.mark_dirty();}});}});
                 ui.label(format!("全方向 {} ｜ 横 {} ｜ 縦 {}",fmt(measure::mean_intercept(&rows,cal)),fmt(measure::mean_intercept(rows.get(..3).unwrap_or(&[]),cal)),fmt(measure::mean_intercept(rows.get(3..).unwrap_or(&[]),cal))));if !rows.is_empty(){let count=rows.iter().map(|r|r.count).sum::<f64>();ui.small(if rows.iter().any(|r|r.overlap){"測定線と粒界の重なりあり。補正交点数を入力してください。"}else if count<50.{"合計50交点未満。三重点・接触・未トレース粒界を目視確認してください。"}else{"自動交点は幾何学的集計です。目視確認してください。"});}
                 },
-                Tab::Plan=>{ui.horizontal(|ui|{ui.checkbox(&mut self.show_marks,"粒マーカー表示");if self.plan_busy{ui.add(egui::ProgressBar::new(self.plan_progress as f32/100.).desired_width(110.).show_percentage());if ui.button("計算をキャンセル").clicked(){self.plan_cancel.store(true,Ordering::Relaxed);}}if ui.add_enabled(!self.plan_busy,egui::Button::new("画像全体から粒を検出")).clicked(){self.auto_plan(ctx);}for(t,n)in[(Tool::Inside,"内部粒 +1"),(Tool::Edge,"境界粒 +0.5"),(Tool::RemoveMark,"マーカー削除")]{if ui.selectable_label(self.tool==t,n).clicked(){self.choose_tool(t);self.show_marks=true;}}
+                Tab::Plan=>{ui.horizontal(|ui|{ui.checkbox(&mut self.show_marks,"粒マーカー表示");if self.plan_busy{ui.add(egui::ProgressBar::new(self.plan_progress as f32/100.).desired_width(110.).show_percentage());if ui.button("計算をキャンセル").clicked(){self.plan_cancel.store(true,Ordering::Relaxed);self.status="求積法をキャンセルしました".into();}}if ui.add_enabled(!self.plan_busy,egui::Button::new("画像全体から粒を検出")).clicked(){self.auto_plan(ctx);}for(t,n)in[(Tool::Inside,"内部粒 +1"),(Tool::Edge,"境界粒 +0.5"),(Tool::RemoveMark,"マーカー削除")]{if ui.selectable_label(self.tool==t,n).clicked(){self.choose_tool(t);self.show_marks=true;}}
                     if ui.button("計数終了").clicked(){self.choose_tool(Tool::Free);}
                     if ui.button("リセット").clicked(){self.mark_dirty();if let Some(p)=&mut self.p{p.marks=Arc::new(vec![]);p.plan_stale=false;p.plan_origin="manual".into();p.plan_verified_saved=false;}self.revision=self.revision.wrapping_add(1);self.plan_verified=false;}
                     if ui.add_enabled(!self.plan_busy&&self.p.as_ref().is_some_and(|p|!p.marks.is_empty()&&!p.plan_stale),egui::Button::new("目視確認済みにする")).clicked(){self.plan_verified=true;if let Some(p)=&mut self.p{p.plan_verified_saved=true;}self.mark_dirty();self.choose_tool(Tool::Free);}
@@ -852,7 +859,7 @@ impl eframe::App for App{
             }
             });
         });
-        egui::TopBottomPanel::bottom("status").frame(egui::Frame::new().fill(self.ui_prefs.panel()).inner_margin(egui::Margin::symmetric(8,4))).show(ctx,|ui|{ui.horizontal(|ui|{ui.label(&self.status);ui.separator();ui.label(&self.save_state);});if let Some(p)=&self.p{ui.label(format!("{} × {} px | {} strokes | {:.0}% | {}",p.width,p.height,p.strokes.len(),self.zoom*100.,if p.calibration.is_some(){"校正済み"}else{"未校正 (px)"}));}});
+        egui::TopBottomPanel::bottom("status").frame(egui::Frame::new().fill(self.ui_prefs.panel()).inner_margin(egui::Margin::symmetric(8,4))).show(ctx,|ui|{ui.horizontal(|ui|{ui.label(&self.status);ui.separator();ui.label(&self.save_state);});if let Some(p)=&self.p{ui.horizontal(|ui|{ui.label(format!("{} × {} px | {} strokes | {:.0}% | {}",p.width,p.height,p.strokes.len(),self.zoom*100.,if p.calibration.is_some(){"校正済み"}else{"未校正 (px)"}));ui.separator();ui.label(if self.detail_inflight{"詳細画像取得中".into()}else if self.detail.is_some(){self.detail_level.map(|n|format!("詳細表示 L{n}")).unwrap_or("詳細表示".into())}else{"プレビュー表示".into()});#[cfg(not(target_arch="wasm32"))] if let Some(s)=&self.ets{ui.label(format!("{} ｜ {}レベル ｜ {:.1} MiB",s.compression_name(),s.level_count(),s.file_size() as f64/1048576.));}});}});
         egui::CentralPanel::default().frame(egui::Frame::new().fill(self.ui_prefs.canvas())).show(ctx,|ui|{
             let (rect,response)=ui.allocate_exact_size(ui.available_size().max(Vec2::splat(1.)),Sense::click_and_drag());self.view_size=rect.size();
             let Some(p)=&self.p else{ui.painter().text(rect.center(),egui::Align2::CENTER_CENTER,"画像ファイルを開いてください\n元画像は変更されません",egui::FontId::proportional(self.ui_prefs.font_size),self.ui_prefs.hint());return;};let (w,h)=(p.width as f32,p.height as f32);
