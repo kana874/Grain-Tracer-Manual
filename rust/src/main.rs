@@ -162,6 +162,31 @@ fn slider_i32(ui:&mut egui::Ui,v:&mut i32,min:i32,max:i32)->bool{
         if ui.small_button("+").clicked(){*v=(*v+1).min(max);}
     });before!=*v
 }
+fn percent_value(alpha:f64)->i32{if alpha.is_finite(){(alpha.clamp(0.,1.)*100.).round() as i32}else{100}}
+fn percent_slider(ui:&mut egui::Ui,alpha:&mut f64){
+    let mut n=percent_value(*alpha);
+    slider_i32(ui,&mut n,0,100);
+    *alpha=f64::from(n)/100.;
+    ui.label("%");
+}
+fn result_jpg_path(kind:&str,path:&std::path::Path,stem:&str)->Option<std::path::PathBuf>{
+    (kind=="csv").then(||path.with_file_name(format!("{stem}_測定結果.jpg")))
+}
+fn measurement_visibility_control(ui:&mut egui::Ui,visible:&mut bool){
+    let dark=ui.visuals().dark_mode;
+    let (fill,border,ink)=match (dark,*visible){
+        (true,true)=>(Color32::from_rgb(25,69,109),Color32::from_rgb(114,183,255),Color32::from_rgb(235,246,255)),
+        (true,false)=>(Color32::from_rgb(38,49,63),Color32::from_rgb(114,183,255),Color32::from_rgb(217,232,249)),
+        (false,true)=>(Color32::from_rgb(216,235,255),Color32::from_rgb(35,105,178),Color32::from_rgb(18,56,96)),
+        (false,false)=>(Color32::from_rgb(239,245,252),Color32::from_rgb(81,127,176),Color32::from_rgb(28,56,88)),
+    };
+    egui::Frame::new().fill(fill).stroke(egui::Stroke::new(1.5_f32,border))
+        .corner_radius(egui::CornerRadius::same(5)).inner_margin(egui::Margin::symmetric(10,5))
+        .show(ui,|ui|{
+            ui.checkbox(visible,egui::RichText::new("測定線・交点表示").strong().color(ink))
+                .on_hover_text("切片法の測定線と交点の表示・非表示を切り替えます");
+        });
+}
 fn slider_f64(ui:&mut egui::Ui,v:&mut f64,min:f64,max:f64,step:f64)->bool{
     let before=*v;ui.horizontal(|ui|{
         if ui.small_button("−").clicked(){*v=(*v-step).clamp(min,max);}
@@ -573,11 +598,18 @@ impl App{
                     let Some(mut path)=rfd::FileDialog::new().add_filter(ext,&[ext]).set_file_name(&filename).save_file()else{return Ok(None);};
                     if path.extension().and_then(|s|s.to_str()).map_or(true,|s|!s.eq_ignore_ascii_case(ext)){path.set_extension(ext);}
                     if let Some(original)=original{if std::fs::canonicalize(&path).ok().is_some_and(|p|std::fs::canonicalize(&original).ok()==Some(p)){return Err("元のExcelは上書きできません。別名で保存してください".into());}}
-                    let jpg_path=path.with_file_name(format!("{stem}_測定結果.jpg"));
-                    if jpg_path.exists()&&rfd::MessageDialog::new().set_title("JPG上書き確認").set_description(format!("{} を上書きしますか？",jpg_path.display())).set_buttons(rfd::MessageButtons::YesNo).show()!=rfd::MessageDialogResult::Yes{return Ok(None);}
-                    // Write new files by temporary-file replacement. Do not modify the original workbook.
-                    workspace::write_json(&path,&data)?;workspace::write_json(&jpg_path,&jpg)?;
-                    Ok(Some(format!("測定結果 {} と JPG を保存しました",path.display())))
+                    let jpg_path=result_jpg_path(&kind,&path,&stem);
+                    if let Some(jpg_path)=&jpg_path{
+                        if jpg_path.exists()&&rfd::MessageDialog::new().set_title("JPG上書き確認").set_description(format!("{} を上書きしますか？",jpg_path.display())).set_buttons(rfd::MessageButtons::YesNo).show()!=rfd::MessageDialogResult::Yes{return Ok(None);}
+                    }
+                    // Excel retains its embedded measurement image but never writes a separate JPG.
+                    workspace::write_json(&path,&data)?;
+                    if let Some(jpg_path)=jpg_path{
+                        workspace::write_json(&jpg_path,&jpg)?;
+                        Ok(Some(format!("測定結果 {} と JPG を保存しました",path.display())))
+                    }else{
+                        Ok(Some(format!("測定結果 {} を保存しました（画像埋め込み済み）",path.display())))
+                    }
                 })();
                 let status=match result{Ok(Some(s))=>s,Ok(None)=>"出力をキャンセルしました".into(),Err(e)=>format!("測定結果出力失敗：{e}")};
                 let _=tx.send(Message::Notice(status));ctx.request_repaint();
@@ -687,7 +719,7 @@ impl eframe::App for App{
                     ribbon_group(ui,"描画ツール",|ui|{for(t,n)in[(Tool::Free,"ペン"),(Tool::Polyline,"折れ線"),(Tool::Line,"直線"),(Tool::Erase,"線を削除"),(Tool::Pan,"移動")]{if ui.selectable_label(self.tool==t,n).clicked(){self.choose_tool(t);}}if ui.add_enabled(self.tool==Tool::Polyline&&self.draft.len()>1,egui::Button::new("折れ線確定")).clicked(){self.finish();}});
                     ui.separator();ribbon_group(ui,"新規線の設定",|ui|{
                         ui.label("色");ui.color_edit_button_srgba(&mut self.color);ui.label("新規線幅（原画像px）");step_f64(ui,&mut self.width,1.,100.,1.);
-                        ui.label("線の不透明度");let mut n=self.opacity*100.;slider_f64(ui,&mut n,0.,100.,1.);self.opacity=n/100.;ui.label("%");ui.checkbox(&mut self.snap,"端点吸着");
+                        ui.label("線の不透明度");percent_slider(ui,&mut self.opacity);ui.checkbox(&mut self.snap,"端点吸着");
                     });
                 });},
                 Tab::Edit=>{ui.horizontal(|ui|{
@@ -700,8 +732,8 @@ impl eframe::App for App{
                 Tab::Display=>{ui.horizontal(|ui|{
                     ribbon_group(ui,"表示倍率",|ui|{if ui.button("全体表示").clicked(){self.fit=true;self.mark_dirty();}if ui.button("原寸").clicked(){let q=(self.view_size/2.-self.offset)/self.zoom;self.zoom=1.;self.offset=self.view_size/2.-q;self.fit=false;self.mark_dirty();}});
                     ui.separator();ribbon_group(ui,"レイヤー表示",|ui|{ui.checkbox(&mut self.show_strokes,"粒界表示").on_hover_text("H長押し：粒界一時非表示");
-                    ui.label("画像表示");let mut n=self.image_alpha*100.;slider_f64(ui,&mut n,0.,100.,1.);self.image_alpha=n/100.;ui.label("%");
-                    ui.label("粒界全体表示");let mut n=self.overlay_alpha*100.;slider_f64(ui,&mut n,0.,100.,1.);self.overlay_alpha=n/100.;ui.label("%");});
+                    ui.label("画像表示");percent_slider(ui,&mut self.image_alpha);
+                    ui.label("粒界全体表示");percent_slider(ui,&mut self.overlay_alpha);});
                 });},
                 Tab::Quality=>{ui.horizontal(|ui|{
                     ribbon_group(ui,"画像補正（表示のみ）",|ui|{let mut changed=false;
@@ -753,9 +785,9 @@ impl eframe::App for App{
                     if ui.button("取消").clicked(){self.choose_tool(Tool::Free);self.draft.clear();}
                 });if let Some(p)=&self.p{ui.small(p.calibration.map(|c|format!("校正：{}（X {} / Y {} µm/px）",p.cal_label,c[0],c[1])).unwrap_or("未校正（pxのみ）".into()));}},
                 Tab::Intercept=>{ui.horizontal(|ui|{
-                    ui.checkbox(&mut self.show_intercepts,"測定線・交点表示");let mut tol=self.p.as_ref().map_or(0.,|p|p.tolerance);
+                    measurement_visibility_control(ui,&mut self.show_intercepts);let mut tol=self.p.as_ref().map_or(0.,|p|p.tolerance);
                     ui.label("追加統合距離");if step_f64(ui,&mut tol,0.,100.,0.1){if let Some(p)=&mut self.p{p.tolerance=tol;p.overrides=[None;6];}self.mark_dirty();self.recalc();}
-                    for(k,n)in [("csv","CSV＋JPG出力"),("xlsx","XLSX＋JPG新規出力"),("append","既存XLSXに追記")]{if ui.button(n).clicked(){self.export(ctx,k,false);}}
+                    for(k,n)in [("csv","CSV＋JPG出力"),("xlsx","エクセル出力"),("append","既存エクセルに追記")]{if ui.button(n).clicked(){self.export(ctx,k,false);}}
                     if ui.button("補正リセット").clicked(){if let Some(p)=&mut self.p{p.overrides=[None;6];}self.mark_dirty();}
                 });
                 let rows=self.actual_rows();let calibrated=self.p.as_ref().and_then(|p|p.calibration).is_some();let cal=self.p.as_ref().and_then(|p|p.calibration).unwrap_or([1.,1.]);
@@ -767,7 +799,7 @@ impl eframe::App for App{
                     if ui.button("計数終了").clicked(){self.choose_tool(Tool::Free);}
                     if ui.button("リセット").clicked(){self.mark_dirty();if let Some(p)=&mut self.p{p.marks=Arc::new(vec![]);p.plan_stale=false;p.plan_origin="manual".into();p.plan_verified_saved=false;}self.revision=self.revision.wrapping_add(1);self.plan_verified=false;}
                     if ui.add_enabled(!self.plan_busy&&self.p.as_ref().is_some_and(|p|!p.marks.is_empty()&&!p.plan_stale),egui::Button::new("目視確認済みにする")).clicked(){self.plan_verified=true;if let Some(p)=&mut self.p{p.plan_verified_saved=true;}self.mark_dirty();self.choose_tool(Tool::Free);}
-                    for(k,n)in[("csv","CSV＋JPG出力"),("xlsx","XLSX＋JPG新規出力"),("append","既存XLSXに追記")]{if ui.button(n).clicked(){self.export(ctx,k,true);}}
+                    for(k,n)in[("csv","CSV＋JPG出力"),("xlsx","エクセル出力"),("append","既存エクセルに追記")]{if ui.button(n).clicked(){self.export(ctx,k,true);}}
                 });if let Some(p)=&self.p{let m=report::plan_metrics(p.width,p.height,p.marks.iter().filter(|m|!m.edge).count(),p.marks.iter().filter(|m|m.edge).count(),p.calibration.map(|c|report::Calibration{x:c[0],y:c[1]}));ui.label(format!("内部 {} ｜ 境界 {} ｜ 換算粒数 {} ｜ 平均粒径 {} ｜ {}",m.inside,m.edge,m.effective,if p.plan_stale{"—".into()}else{m.ecd.map(|v|format!("{v:.2}")).unwrap_or("—".into())},if p.plan_stale{"粒界変更あり：再検出してください"}else if self.plan_verified{"確認済み"}else{"未確認"}));let unit=if p.calibration.is_some(){"µm"}else{"px"};ui.small(format!("測定面積 {:.2} {unit}² ｜ 平均粒面積 {} {unit}² ｜ 粒数密度 {} 個/mm² ｜ 参考 M {}",m.area,if p.plan_stale{"—".into()}else{m.avg.map(|v|format!("{v:.2}")).unwrap_or("—".into())},if p.plan_stale{"—".into()}else{m.density.map(|v|format!("{v:.2}")).unwrap_or("—".into())},if p.plan_stale{"—".into()}else{m.m.map(|v|format!("{v:.2}")).unwrap_or("—".into())}));}},
             }
             });
@@ -863,6 +895,17 @@ fn main(){
 
 #[cfg(test)]mod native_ui_tests{
  use super::*;
+ #[test]fn percentage_is_integer_and_bounded(){
+    assert_eq!(percent_value(1.),100);assert_eq!(percent_value(0.5),50);
+    assert_eq!(percent_value(0.),0);assert_eq!(percent_value(0.456),46);
+    assert_eq!(percent_value(-1.),0);assert_eq!(percent_value(2.),100);
+ }
+ #[test]fn only_csv_saves_separate_jpg(){
+    let p=std::path::Path::new("report.xlsx");
+    assert_eq!(result_jpg_path("xlsx",p,"sample"),None);
+    assert_eq!(result_jpg_path("append",p,"sample"),None);
+    assert_eq!(result_jpg_path("csv",p,"sample"),Some(std::path::PathBuf::from("sample_測定結果.jpg")));
+ }
  #[test]fn polyline_vertex_undo_redo(){
     let mut a=App::new();a.p=Some(Project::new("test.bmp".into(),"id".into(),100,100));a.tool=Tool::Polyline;a.snap=false;
     for p in [Point{x:10.,y:10.},Point{x:20.,y:20.},Point{x:30.,y:20.}]{a.click(p);}
