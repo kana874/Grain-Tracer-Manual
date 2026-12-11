@@ -22,24 +22,42 @@ pub struct Meta{pub width:u32,pub height:u32,pub origin:Option<(i32,i32)>,pub ca
 #[derive(Clone,Debug)]
 pub struct Choice{pub vsi:Option<PathBuf>,pub ets:PathBuf,pub stack:Option<u32>}
 fn ext(p:&Path,e:&str)->bool{p.extension().is_some_and(|s|s.to_string_lossy().eq_ignore_ascii_case(e))}
-pub fn discover(path:&Path)->Result<Vec<Choice>,String>{
- if ext(path,"ets"){return Ok(vec![Choice{vsi:None,ets:path.into(),stack:None}]);}
- let mut vsi=vec![];let mut standalone=vec![];
- if ext(path,"vsi"){vsi.push(path.to_owned());}
- else if path.is_dir(){
-  for e in fs::read_dir(path).map_err(|e|e.to_string())?.flatten(){let p=e.path();if ext(&p,"vsi"){vsi.push(p)}else if ext(&p,"ets"){standalone.push(Choice{vsi:None,ets:p,stack:None})}}
- }else{return Err("VSI / ETSまたは親フォルダを選択してください".into());}
- let mut out=vec![];
- for p in vsi{
-  let stem=p.file_stem().unwrap_or_default().to_string_lossy();
-  let folder=p.with_file_name(format!("_{stem}_"));
-  if let Ok(d)=fs::read_dir(folder){
-   for e in d.flatten(){let n=e.file_name().to_string_lossy().to_lowercase();let Some(stack)=n.strip_prefix("stack").and_then(|s|s.parse::<u32>().ok())else{continue;};
-    if let Ok(files)=fs::read_dir(e.path()){for f in files.flatten(){if ext(&f.path(),"ets"){out.push(Choice{vsi:Some(p.clone()),ets:f.path(),stack:Some(stack)})}}}
-   }
+pub fn discover(path:&Path)->Result<Vec<Choice>,String>{discover_paths(&[path.to_owned()],||false)}
+pub fn discover_paths(paths:&[PathBuf],cancel:impl Fn()->bool)->Result<Vec<Choice>,String>{
+ use std::collections::{BTreeSet,BTreeMap};
+ let mut files=BTreeSet::new();let mut dirs=Vec::new();
+ for p in paths{
+  if p.is_dir(){dirs.push(p.clone());}
+  else if ext(p,"vsi"){files.insert(p.clone());let stem=p.file_stem().unwrap_or_default().to_string_lossy();let d=p.with_file_name(format!("_{stem}_"));if d.is_dir(){dirs.push(d);}}
+  else if ext(p,"ets"){files.insert(p.clone());}
+ }
+ let mut visited=0usize;
+ while let Some(dir)=dirs.pop(){
+  if cancel(){return Err("検索をキャンセルしました".into());}
+  for entry in fs::read_dir(&dir).map_err(|e|format!("{}: {e}",dir.display()))?{
+   if cancel(){return Err("検索をキャンセルしました".into());}
+   let e=entry.map_err(|e|e.to_string())?;let ty=e.file_type().map_err(|e|e.to_string())?;
+   visited+=1;if visited>1_000_000{return Err("フォルダ検索上限".into());}
+   if ty.is_symlink(){continue;}
+   // Canonicalize directories and never follow junctions outside the selected tree.
+   if ty.is_dir(){#[cfg(windows)]{use std::os::windows::fs::MetadataExt;if e.metadata().map_err(|e|e.to_string())?.file_attributes()&0x400!=0{continue;}}dirs.push(e.path());}
+   else if ty.is_file()&&(ext(&e.path(),"vsi")||ext(&e.path(),"ets")){files.insert(e.path());}
   }
  }
- out.append(&mut standalone);out.sort_by(|a,b|fs::metadata(&b.ets).map(|m|m.len()).unwrap_or(0).cmp(&fs::metadata(&a.ets).map(|m|m.len()).unwrap_or(0)).then(a.ets.cmp(&b.ets)));
+ let mut sets=BTreeMap::new();
+ for p in files.iter().filter(|p|ext(p,"vsi")){
+  let stem=p.file_stem().unwrap_or_default().to_string_lossy();
+  sets.insert(p.with_file_name(format!("_{stem}_")).to_string_lossy().to_lowercase(),p.clone());
+ }
+ let mut out=vec![];
+ for p in files.iter().filter(|p|ext(p,"ets")){
+  let mut vsi=None;let mut stack=None;
+  if let Some(parent)=p.parent(){let name=parent.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+   if let Some(n)=name.strip_prefix("stack").and_then(|s|s.parse::<u32>().ok()){if let Some(root)=parent.parent(){if let Some(v)=sets.get(&root.to_string_lossy().to_lowercase()){vsi=Some(v.clone());stack=Some(n);}}}
+  }
+  out.push(Choice{vsi,ets:p.clone(),stack});
+ }
+ out.sort_by(|a,b|b.vsi.is_some().cmp(&a.vsi.is_some()).then_with(||fs::metadata(&b.ets).map(|m|m.len()).unwrap_or(0).cmp(&fs::metadata(&a.ets).map(|m|m.len()).unwrap_or(0))).then(a.ets.cmp(&b.ets)));
  if out.is_empty(){Err("関連するETSが見つかりません。VSIと _画像名_/stack*/ の両方を保存してください。".into())}else{Ok(out)}
 }
 #[derive(Clone)]
@@ -186,3 +204,5 @@ mod tests{
   let c=discover(&p).unwrap().remove(0);let s=EtsSource::open(&c).unwrap();let im=s.preview(2).unwrap();assert_eq!(im.get_pixel(0,0).0,[255,0,0,255]);assert_eq!(im.get_pixel(1,1).0,[255,255,255,255]);fs::remove_dir_all(root).unwrap();
  }
 }
+
+#[cfg(test)]mod discovery_tests{use super::*;#[test]fn nested_and_unpaired(){let root=std::env::temp_dir().join(format!("grain-discovery-{}",std::process::id()));let sub=root.join("nested");let stack=sub.join("_sample_").join("stack10000");fs::create_dir_all(&stack).unwrap();fs::write(sub.join("sample.vsi"),b"vsi").unwrap();fs::write(stack.join("frame_t.ets"),b"ets").unwrap();fs::write(sub.join("other.ets"),b"ets").unwrap();let choices=discover(&root).unwrap();assert_eq!(choices.len(),2);assert_eq!(choices[0].stack,Some(10000));assert!(choices[1].vsi.is_none());assert!(discover_paths(&[root.clone()],||true).is_err());fs::remove_dir_all(root).unwrap();}}
