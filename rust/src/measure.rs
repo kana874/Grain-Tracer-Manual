@@ -101,6 +101,10 @@ fn join(labels:&mut [Label],a:usize,b:usize,h:u32)->usize {
 /// Full-image scanline connected components, no width*height label buffer.
 /// Retains the legacy limits and 4-connectivity.
 pub fn plan_components(strokes:&[Stroke],w:u32,h:u32)->Result<Vec<Mark>,String> {
+    plan_components_progress(strokes,w,h,|_|true)
+}
+pub fn plan_components_progress(strokes:&[Stroke],w:u32,h:u32,mut progress:impl FnMut(u32)->bool)->Result<Vec<Mark>,String>{
+    if !progress(0){return Err("求積法をキャンセルしました".into());}
     if w==0||h==0||w>100_000||h>100_000{return Err("画像寸法上限".into());}
     let eps=1e-9;
     let mut segments=Vec::new();
@@ -117,7 +121,10 @@ pub fn plan_components(strokes:&[Stroke],w:u32,h:u32)->Result<Vec<Mark>,String> 
     let mut active:Vec<Segment>=Vec::new();let mut next=0;let mut work=0u64;
     let mut prev:Vec<Run>=Vec::new();let mut labels:Vec<Label>=Vec::new();
     let mut blocked:Vec<(u32,u32)>=Vec::new();let mut occupied:Vec<(u32,u32)>=Vec::new();
+    let mut previous=0;
     for y in 0..h {
+        let percent=(u64::from(y)*100/u64::from(h)) as u32;
+        if percent!=previous{previous=percent;if !progress(percent){return Err("求積法をキャンセルしました".into());}}
         active.retain(|s|s.last>=y);
         while next<segments.len()&&segments[next].first<=y {active.push(segments[next]);next+=1;}
         work+=active.len() as u64;if work>50_000_000{return Err("走査量上限".into());}
@@ -157,6 +164,7 @@ pub fn plan_components(strokes:&[Stroke],w:u32,h:u32)->Result<Vec<Mark>,String> 
         if start<w{free(start,w-1)?;}
         prev=curr;
     }
+    if !progress(100){return Err("求積法をキャンセルしました".into());}
     Ok(labels.iter().enumerate().filter(|(i,a)|a.parent==*i&&a.area>0).map(|(_,a)|Mark{x:a.x,y:a.y,edge:a.edge}).collect())
 }
 pub fn mean_intercept(rows:&[Intercept],cal:[f64;2])->Option<f64>{
@@ -178,3 +186,5 @@ mod tests {
     #[test] fn empty_image_is_edge(){let m=plan_components(&[],100,100).unwrap();assert_eq!(m.len(),1);assert!(m[0].edge);}
     #[test] fn weighted_mean(){let rows=intercepts(&[stroke(&[(50.,0.),(50.,100.)],1.)],100,100,0.);assert_eq!(mean_intercept(&rows[..3],[0.5,0.5]),Some(50.));}
 }
+
+#[cfg(test)]mod progress_tests{use super::*;#[test]fn progress_and_cancel(){let mut seen=vec![];let r=plan_components_progress(&[],100,100,|p|{seen.push(p);p<30});assert!(r.is_err());assert_eq!(seen.last(),Some(&30));let mut last=0;assert!(plan_components_progress(&[],100,100,|p|{last=p;true}).is_ok());assert_eq!(last,100);}}
