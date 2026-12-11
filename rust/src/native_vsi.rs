@@ -160,14 +160,22 @@ impl EtsSource{
    _=>Err("未対応圧縮".into())
   }
  }
+ pub fn detail_level(&self,w:u32,h:u32,max:u32)->u32{
+  let scale=1.0_f64.min(f64::from(max)/f64::from(w.max(1))).min(f64::from(max)/f64::from(h.max(1)));
+  let target=(1.0/scale).log2().floor() as u32;
+  self.levels.range(..=target).next_back().or_else(||self.levels.first_key_value()).map(|(k,_)|*k).unwrap_or(0)
+ }
+ pub fn file_size(&self)->u64{self.size}
+ pub fn level_count(&self)->usize{self.levels.len()}
+ pub fn compression_name(&self)->&'static str{match self.compression{0=>"非圧縮",2=>"JPEG",3=>"JPEG 2000",_=>"不明"}}
  pub fn region(&self,x:u32,y:u32,w:u32,h:u32,max:u32)->Result<RgbaImage,String>{
   self.region_cancel(x,y,w,h,max,||false)
  }
  pub fn region_cancel(&self,x:u32,y:u32,w:u32,h:u32,max:u32,cancel:impl Fn()->bool)->Result<RgbaImage,String>{
   if cancel(){return Err("読み込みをキャンセルしました".into());}
   if w==0||h==0||max==0||x>=self.width||y>=self.height||w>self.width-x||h>self.height-y{return Err("ETS範囲不正".into());}
-  let scale=1.0_f64.min(f64::from(max)/f64::from(w)).min(f64::from(max)/f64::from(h));let target=(1.0/scale).log2().floor() as u32;
-  let (&level,g)=self.levels.range(..=target).next_back().or_else(||self.levels.first_key_value()).ok_or("ETSレベルなし")?;
+  let scale=1.0_f64.min(f64::from(max)/f64::from(w)).min(f64::from(max)/f64::from(h));let level=self.detail_level(w,h,max);
+  let g=self.levels.get(&level).ok_or("ETSレベルなし")?;
   let factor=2_f64.powi(level as i32);let ox=(self.origin.0 as f64/factor).round();let oy=(self.origin.1 as f64/factor).round();
   let xa=(((f64::from(x)/factor-ox)/f64::from(self.tw)).floor() as i32).max(g.min_x);let xb=(((f64::from(x+w)/factor-ox)/f64::from(self.tw)).ceil() as i32).saturating_sub(1).min(g.max_x);
   let ya=(((f64::from(y)/factor-oy)/f64::from(self.th)).floor() as i32).max(g.min_y);let yb=(((f64::from(y+h)/factor-oy)/f64::from(self.th)).ceil() as i32).saturating_sub(1).min(g.max_y);
