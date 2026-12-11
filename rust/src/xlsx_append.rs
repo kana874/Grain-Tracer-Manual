@@ -196,3 +196,12 @@ pub fn append(existing:&[u8],rows:&[Vec<String>],jpg:&[u8],size:[u32;2],title:&s
   let d=doc(&s).unwrap();assert!(d.root_element().descendants().any(|n|n.text()==Some("second")));assert!(d.root_element().descendants().any(|n|n.attribute("r")==Some("A1")));
  }
 }
+
+pub fn new_workbook(rows:&[Vec<String>],jpg:&[u8],size:[u32;2],stem:&str)->Result<Vec<u8>,String>{
+    let mut book=rust_xlsxwriter::Workbook::new();let ws=book.add_worksheet();ws.set_name("測定結果").map_err(|e|e.to_string())?;
+    let widths:Vec<f64>=if rows.first().is_some_and(|r|r.len()==17){vec![14.,18.,18.,18.,27.,18.,18.,20.,23.,23.,36.,20.,18.,32.,16.,20.,20.]}else{vec![16.,23.,18.,18.,27.,22.,24.,18.,18.,23.,23.,36.,18.,18.,24.,18.,22.,30.,20.,20.]};
+    for (i,w) in widths.into_iter().enumerate(){ws.set_column_width(i as u16,w).map_err(|e|e.to_string())?;}
+    ws.set_zoom(70);
+    let base=book.save_to_buffer().map_err(|e|e.to_string())?;
+    append(&base,rows,jpg,size,stem)
+}
