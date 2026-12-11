@@ -5,7 +5,7 @@ use measure::{Point,Stroke,Mark,Intercept};
 use eframe::egui::{self,Color32,Pos2,Rect,Vec2,Sense,TextureHandle};
 use serde::{Deserialize,Serialize};
 use sha2::{Digest,Sha256};
-use std::sync::{Arc,mpsc::{self,Sender,Receiver}};
+use std::sync::{Arc,atomic::{AtomicBool,AtomicU64,Ordering},mpsc::{self,Sender,Receiver}};
 use image::{DynamicImage,RgbaImage,Rgba};
 
 #[derive(Clone,Serialize,Deserialize)]
@@ -35,17 +35,18 @@ enum Message{ Open(String,Vec<u8>,bool), Notice(String), Plan(u64,Result<Vec<Mar
     #[cfg(not(target_arch="wasm32"))] VsiChoices(Vec<graintracer_rust::native_vsi::Choice>),
     #[cfg(not(target_arch="wasm32"))] Vsi(String,String,graintracer_rust::native_vsi::EtsSource,DynamicImage),
     #[cfg(not(target_arch="wasm32"))] Tiff(String,String,graintracer_rust::native_tiff::TiffSource,DynamicImage),
-    Detail(DetailKey,Result<RgbaImage,String>)
+    Detail(DetailKey,Result<RgbaImage,String>),
+    Loaded(u64,Box<Message>), PlanProgress(u64,u32)
 }
 #[derive(Clone,Copy,PartialEq)]enum Tool{Free,Polyline,Line,Erase,Pan,Select,Inside,Edge,RemoveMark,Scale}
-#[derive(Clone,Copy,PartialEq)]enum Tab{File,Draw,Edit,Display,Quality,Scale,Intercept,Plan,Settings}
+#[derive(Clone,Copy,PartialEq,Serialize,Deserialize)]enum Tab{File,Draw,Edit,Display,Quality,Scale,Intercept,Plan,Settings}
 #[derive(Clone,Copy,PartialEq,Serialize,Deserialize)]
 enum UiTheme{Dark,Light}
 #[derive(Clone,Copy,PartialEq,Serialize,Deserialize)]
 #[serde(default)]
-struct UiPreferences{font_size:f32,theme:UiTheme}
+struct UiPreferences{font_size:f32,theme:UiTheme,tab:Tab,collapsed:bool}
 impl Default for UiPreferences{
-    fn default()->Self{Self{font_size:14.0,theme:UiTheme::Dark}}
+    fn default()->Self{Self{font_size:14.0,theme:UiTheme::Dark,tab:Tab::File,collapsed:false}}
 }
 impl UiPreferences{
     fn normalized(mut self)->Self{
@@ -140,13 +141,13 @@ fn ribbon_group(ui:&mut egui::Ui,label:&str,body:impl FnOnce(&mut egui::Ui)){
         let w=response.rect.width();ui.allocate_ui_with_layout(Vec2::new(w,15.),egui::Layout::top_down(egui::Align::Center),|ui|{ui.label(egui::RichText::new(label).size((ui.style().text_styles[&egui::TextStyle::Small].size-2.).max(8.)).weak());});
     });
 }
-fn ribbon_tab(ui:&mut egui::Ui,title:&str,active:bool)->bool{
+fn ribbon_tab(ui:&mut egui::Ui,title:&str,active:bool)->egui::Response{
     let dark=ui.visuals().dark_mode;
     let size=ui.style().text_styles[&egui::TextStyle::Body].size;
     let bg=if active{if dark{Color32::from_rgb(48,60,75)}else{Color32::from_rgb(219,231,245)}}else{Color32::TRANSPARENT};
     let r=ui.add(egui::Button::new(egui::RichText::new(title).size(size)).fill(bg).stroke(egui::Stroke::NONE).min_size(Vec2::new(50.,32.)));
     if active{ui.painter().line_segment([r.rect.left_bottom(),r.rect.right_bottom()],egui::Stroke::new(2.,Color32::from_rgb(114,183,255)));}
-    r.clicked()
+    r
 }
 fn step_f64(ui:&mut egui::Ui,v:&mut f64,min:f64,max:f64,step:f64)->bool{
     let before=*v;ui.horizontal(|ui|{
@@ -210,6 +211,8 @@ struct App{
     ui_prefs:UiPreferences, suggestions:Vec<pixels::Suggestion>,
     detail:Option<DetailView>,detail_target:Option<DetailKey>,detail_inflight:bool,detail_failed:Option<DetailKey>,detail_changed:std::time::Instant,
     dirty:bool,changed_at:std::time::Instant,last_prefs:Value,view_size:Vec2,save_state:String,
+    load_epoch:Arc<AtomicU64>,loading:bool,detail_cancel:Arc<AtomicBool>,plan_progress:u32,plan_cancel:Arc<AtomicBool>,
+    detail_level:Option<u32>,ribbon_focus:bool,
 }
 fn color(s:&str)->Color32{
     let n=u32::from_str_radix(s.trim_start_matches('#'),16).unwrap_or(0xff0000);
@@ -224,7 +227,7 @@ fn distance(p:Point,a:Point,b:Point)->f64{
 impl App{
     fn new()->Self{
         let(tx,rx)=mpsc::channel();
-        Self{p:None,image:None,texture:None,#[cfg(not(target_arch="wasm32"))]bmp:None,#[cfg(not(target_arch="wasm32"))]ets:None,#[cfg(not(target_arch="wasm32"))]tiff:None,#[cfg(not(target_arch="wasm32"))]vsi_choices:vec![],#[cfg(not(target_arch="wasm32"))]vsi_choice:0,tx,rx,tab:Tab::File,tool:Tool::Free,zoom:1.,offset:Vec2::ZERO,fit:true,draft:vec![],undo:vec![],redo:vec![],width:3.,color:Color32::from_rgb(255,48,48),opacity:1.,show_strokes:true,show_intercepts:false,show_marks:false,cal:[1.,1.],scale_length:100.,brightness:0,contrast:0,saturation:0,sharpness:0,rows:vec![],status:"準備完了：画像ファイルを選択してください".into(),selected:None,edit_width:3.,snap:true,image_alpha:1.,overlay_alpha:1.,collapsed:false,revision:0,plan_busy:false,plan_verified:false,scale_mm:false,ui_prefs:UiPreferences::load(),suggestions:vec![],detail:None,detail_target:None,detail_inflight:false,detail_failed:None,detail_changed:std::time::Instant::now(),dirty:false,changed_at:std::time::Instant::now(),last_prefs:Value::Null,view_size:Vec2::ZERO,save_state:String::new()}
+        Self{p:None,image:None,texture:None,#[cfg(not(target_arch="wasm32"))]bmp:None,#[cfg(not(target_arch="wasm32"))]ets:None,#[cfg(not(target_arch="wasm32"))]tiff:None,#[cfg(not(target_arch="wasm32"))]vsi_choices:vec![],#[cfg(not(target_arch="wasm32"))]vsi_choice:0,tx,rx,tab:Tab::File,tool:Tool::Free,zoom:1.,offset:Vec2::ZERO,fit:true,draft:vec![],undo:vec![],redo:vec![],width:3.,color:Color32::from_rgb(255,48,48),opacity:1.,show_strokes:true,show_intercepts:false,show_marks:false,cal:[1.,1.],scale_length:100.,brightness:0,contrast:0,saturation:0,sharpness:0,rows:vec![],status:"準備完了：画像ファイルを選択してください".into(),selected:None,edit_width:3.,snap:true,image_alpha:1.,overlay_alpha:1.,collapsed:false,revision:0,plan_busy:false,plan_verified:false,scale_mm:false,ui_prefs:UiPreferences::load(),suggestions:vec![],detail:None,detail_target:None,detail_inflight:false,detail_failed:None,detail_changed:std::time::Instant::now(),dirty:false,changed_at:std::time::Instant::now(),last_prefs:Value::Null,view_size:Vec2::ZERO,save_state:String::new(),load_epoch:Arc::new(AtomicU64::new(0)),loading:false,detail_cancel:Arc::new(AtomicBool::new(false)),plan_progress:0,plan_cancel:Arc::new(AtomicBool::new(false)),detail_level:None,ribbon_focus:false}
     }
     fn brush_preferences(&self)->Value{
         json!({"color":hex(self.color),"width":self.width,"opacity":self.opacity,"tool":match self.tool{Tool::Free=>"free",Tool::Polyline=>"poly",Tool::Line=>"line",Tool::Erase=>"erase",Tool::Pan=>"pan",Tool::Select=>"select",_=>"free"},
@@ -308,75 +311,64 @@ impl App{
             }
         }}
     }
-    fn open(&self,ctx:&egui::Context,json:bool){
-        let tx=self.tx.clone();let ctx=ctx.clone();
+    fn begin_load(&mut self)->u64{
+        self.detail_cancel.store(true,Ordering::Relaxed);
+        self.loading=true;self.status="読み込み中…".into();
+        self.load_epoch.fetch_add(1,Ordering::Relaxed).wrapping_add(1)
+    }
+    fn cancel_load(&mut self){
+        self.load_epoch.fetch_add(1,Ordering::Relaxed);self.loading=false;
+        self.detail_cancel.store(true,Ordering::Relaxed);self.detail_target=None;self.detail_failed=None;self.status="読み込みをキャンセルしました".into();
+    }
+    #[cfg(not(target_arch="wasm32"))]
+    fn start_paths(&mut self,ctx:&egui::Context,paths:Vec<std::path::PathBuf>){
+        if paths.is_empty(){return;}
+        let id=self.begin_load();let epoch=self.load_epoch.clone();let tx=self.tx.clone();let ctx=ctx.clone();
+        std::thread::spawn(move||{
+            let cancel=||epoch.load(Ordering::Relaxed)!=id;
+            let result=read_paths(paths,&cancel).unwrap_or_else(Message::Notice);
+            let _=tx.send(Message::Loaded(id,Box::new(result)));ctx.request_repaint();
+        });
+    }
+    fn open(&mut self,ctx:&egui::Context,json:bool){
+        let id=self.begin_load();let epoch=self.load_epoch.clone();let tx=self.tx.clone();let ctx=ctx.clone();
         #[cfg(not(target_arch="wasm32"))]
         std::thread::spawn(move||{
             let d=if json{rfd::FileDialog::new().add_filter("JSON",&["json"])}else{rfd::FileDialog::new().add_filter("Image",&["bmp","png","jpg","jpeg","tif","tiff","webp","vsi","ets"])};
-            if let Some(path)=d.pick_file(){
-                let name=path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                if !json&&path.extension().is_some_and(|e|matches!(e.to_string_lossy().to_lowercase().as_str(),"vsi"|"ets")){
-                    let result=graintracer_rust::native_vsi::discover(&path).map(Message::VsiChoices).unwrap_or_else(Message::Notice);let _=tx.send(result);ctx.request_repaint();return;
-                }
-                if !json&&path.extension().is_some_and(|e|matches!(e.to_string_lossy().to_lowercase().as_str(),"tif"|"tiff")){
-                    let result=(||->Result<Message,String>{
-                        use std::io::Read;
-                        let source=graintracer_rust::native_tiff::TiffSource::open(&path)?;let preview=source.preview(2400)?;
-                        let mut f=std::fs::File::open(&path).map_err(|e|e.to_string())?;let mut d=Sha256::new();let mut buf=vec![0u8;256*1024];
-                        loop{let n=f.read(&mut buf).map_err(|e|e.to_string())?;if n==0{break;}d.update(&buf[..n]);}
-                        Ok(Message::Tiff(name,format!("{:x}",d.finalize()),source,DynamicImage::ImageRgba8(preview)))
-                    })();
-                    let _=tx.send(result.unwrap_or_else(Message::Notice));ctx.request_repaint();return;
-                }
-                if !json&&path.extension().is_some_and(|e|e.to_string_lossy().eq_ignore_ascii_case("bmp")){
-                    let result=(||->Result<Message,String>{
-                        use std::io::Read;
-                        let source=graintracer_rust::native_image::BmpSource::open(&path)?;
-                        let preview=source.preview(2400)?;
-                        let mut f=std::fs::File::open(&path).map_err(|e|e.to_string())?;
-                        let mut digest=Sha256::new();let mut buf=vec![0u8;256*1024];
-                        loop{let n=f.read(&mut buf).map_err(|e|e.to_string())?;if n==0{break;}digest.update(&buf[..n]);}
-                        Ok(Message::Bmp(name,format!("{:x}",digest.finalize()),source,DynamicImage::ImageRgba8(preview)))
-                    })();
-                    let _=tx.send(result.unwrap_or_else(Message::Notice));ctx.request_repaint();return;
-                }
-                let result=std::fs::metadata(&path).and_then(|m|if m.len()>128*1024*1024{Err(std::io::Error::other("File exceeds 128 MiB alpha limit"))}else{std::fs::read(path)});
-                let _=tx.send(match result{Ok(b)=>Message::Open(name,b,json),Err(e)=>Message::Notice(e.to_string())});ctx.request_repaint();
-            }
+            let cancel=||epoch.load(Ordering::Relaxed)!=id;
+            let result=if let Some(path)=d.pick_file(){read_paths(vec![path],&cancel).unwrap_or_else(Message::Notice)}else{Message::Notice("ファイル選択をキャンセルしました".into())};
+            let _=tx.send(Message::Loaded(id,Box::new(result)));ctx.request_repaint();
         });
         #[cfg(target_arch="wasm32")]
         wasm_bindgen_futures::spawn_local(async move{
             let d=if json{rfd::AsyncFileDialog::new().add_filter("JSON",&["json"])}else{rfd::AsyncFileDialog::new().add_filter("Image",&["bmp","png","jpg","jpeg","tif","tiff","webp"])};
-            if let Some(file)=d.pick_file().await{let name=file.file_name();let b=file.read().await;
-                let _=tx.send(Message::Open(name,b,json));ctx.request_repaint();}
+            let result=if let Some(file)=d.pick_file().await{Message::Open(file.file_name(),file.read().await,json)}else{Message::Notice("ファイル選択をキャンセルしました".into())};
+            let _=tx.send(Message::Loaded(id,Box::new(result)));ctx.request_repaint();
         });
     }
     #[cfg(not(target_arch="wasm32"))]
-    fn open_vsi_folder(&self,ctx:&egui::Context){
-        let tx=self.tx.clone();let ctx=ctx.clone();std::thread::spawn(move||{
-            if let Some(path)=rfd::FileDialog::new().pick_folder(){
-                let result=graintracer_rust::native_vsi::discover(&path).map(Message::VsiChoices).unwrap_or_else(Message::Notice);
-                let _=tx.send(result);ctx.request_repaint();
-            }
+    fn open_vsi_folder(&mut self,ctx:&egui::Context){
+        let id=self.begin_load();let epoch=self.load_epoch.clone();let tx=self.tx.clone();let ctx=ctx.clone();
+        std::thread::spawn(move||{
+            let cancel=||epoch.load(Ordering::Relaxed)!=id;
+            let result=if let Some(path)=rfd::FileDialog::new().pick_folder(){read_paths(vec![path],&cancel).unwrap_or_else(Message::Notice)}else{Message::Notice("フォルダ選択をキャンセルしました".into())};
+            let _=tx.send(Message::Loaded(id,Box::new(result)));ctx.request_repaint();
         });
     }
     #[cfg(not(target_arch="wasm32"))]
     fn open_vsi_choice(&mut self,ctx:&egui::Context){
         let Some(choice)=self.vsi_choices.get(self.vsi_choice).cloned()else{return;};
-        let tx=self.tx.clone();let ctx=ctx.clone();self.status="VSI / ETS 読み込み中…".into();
+        let id=self.begin_load();let epoch=self.load_epoch.clone();let tx=self.tx.clone();let ctx=ctx.clone();
+        self.status="VSI / ETS 読み込み中…".into();
         std::thread::spawn(move||{
+            let cancel=||epoch.load(Ordering::Relaxed)!=id;
             let result=(||->Result<Message,String>{
-                use std::io::Read;
                 let source=graintracer_rust::native_vsi::EtsSource::open(&choice)?;
-                let preview=source.preview(2400)?;
-                let mut digest=Sha256::new();
-                for path in std::iter::once(&choice.ets).chain(choice.vsi.iter()){
-                    let mut f=std::fs::File::open(path).map_err(|e|e.to_string())?;
-                    let mut buf=vec![0u8;256*1024];loop{let n=f.read(&mut buf).map_err(|e|e.to_string())?;if n==0{break;}digest.update(&buf[..n]);}
-                }
+                let preview=source.region_cancel(0,0,source.width,source.height,2400,&cancel)?;
+                let hash=full_hash(std::iter::once(&choice.ets).chain(choice.vsi.iter()),&cancel)?;
                 let name=if let Some(vsi)=&choice.vsi{format!("{}_stack{}_{}",vsi.file_stem().unwrap_or_default().to_string_lossy(),choice.stack.unwrap_or(0),choice.ets.file_name().unwrap_or_default().to_string_lossy())}else{choice.ets.file_name().unwrap_or_default().to_string_lossy().into_owned()};
-                Ok(Message::Vsi(name,format!("{:x}",digest.finalize()),source,DynamicImage::ImageRgba8(preview)))
-            })();let _=tx.send(result.unwrap_or_else(Message::Notice));ctx.request_repaint();
+                Ok(Message::Vsi(name,hash,source,DynamicImage::ImageRgba8(preview)))
+            })();let _=tx.send(Message::Loaded(id,Box::new(result.unwrap_or_else(Message::Notice))));ctx.request_repaint();
         });
     }
     fn save(&self,ctx:&egui::Context,name:String,bytes:Vec<u8>){
@@ -451,29 +443,30 @@ impl App{
     fn request_detail(&mut self,ctx:&egui::Context,rect:Rect){
         let Some(p)=&self.p else{return;};let Some(im)=&self.image else{return;};
         let needed=(self.bmp.is_some()||self.ets.is_some()||self.tiff.is_some())&&self.zoom>1.15*(im.width() as f32/p.width as f32).min(im.height() as f32/p.height as f32);
-        if !needed{self.detail=None;self.detail_target=None;return;}
+        if !needed{self.detail_cancel.store(true,Ordering::Relaxed);self.detail=None;self.detail_target=None;self.detail_level=None;return;}
         let x=(-self.offset.x/self.zoom).floor().clamp(0.,p.width as f32) as u32;
         let y=(-self.offset.y/self.zoom).floor().clamp(0.,p.height as f32) as u32;
         let right=((rect.width()-self.offset.x)/self.zoom).ceil().clamp(0.,p.width as f32) as u32;
         let bottom=((rect.height()-self.offset.y)/self.zoom).ceil().clamp(0.,p.height as f32) as u32;
         if right<=x||bottom<=y{return;}
         let key=DetailKey{hash:p.hash.clone(),rect:[x,y,right-x,bottom-y],quality:[self.brightness,self.contrast,self.saturation,self.sharpness]};
-        if self.detail_target.as_ref()!=Some(&key){self.detail_target=Some(key.clone());self.detail_changed=std::time::Instant::now();}
+        if self.detail_target.as_ref()!=Some(&key){self.detail_cancel.store(true,Ordering::Relaxed);self.detail_target=Some(key.clone());self.detail_changed=std::time::Instant::now();}
         if self.detail_inflight||self.detail.as_ref().is_some_and(|d|d.key==key)||self.detail_failed.as_ref()==Some(&key){return;}
         let delay=std::time::Duration::from_millis(120);let elapsed=self.detail_changed.elapsed();
         if elapsed<delay{ctx.request_repaint_after(delay-elapsed);return;}
         let (bmp,ets,tiff)=(self.bmp.clone(),self.ets.clone(),self.tiff.clone());let tx=self.tx.clone();let ctx=ctx.clone();
-        self.detail_inflight=true;
+        self.detail_inflight=true;self.detail_cancel=Arc::new(AtomicBool::new(false));let token=self.detail_cancel.clone();
         std::thread::spawn(move||{
+            let cancel=||token.load(Ordering::Relaxed);
             let [x,y,w,h]=key.rect;
             let result=(||->Result<RgbaImage,String>{
-                let mut im=if let Some(s)=ets{s.region(x,y,w,h,2048)?}else if let Some(s)=bmp{s.region(x,y,w,h,2048)?}else if let Some(s)=tiff{s.region(x,y,w,h,2048)?}else{return Err("詳細画像なし".into());};
+                let mut im=if let Some(s)=ets{s.region_cancel(x,y,w,h,2048,&cancel)?}else if let Some(s)=bmp{s.region_cancel(x,y,w,h,2048,&cancel)?}else if let Some(s)=tiff{s.region_cancel(x,y,w,h,2048,&cancel)?}else{return Err("詳細画像なし".into());};
                 let(w,h)=im.dimensions();let [b,c,s,k]=key.quality;pixels::adjust(im.as_mut(),w,h,b as f64,c as f64,s as f64,k as f64).map_err(str::to_owned)?;Ok(im)
             })();let _=tx.send(Message::Detail(key,result));ctx.request_repaint();
         });
     }
     fn update_texture(&mut self,ctx:&egui::Context){
-        self.suggestions.clear();self.detail=None;self.detail_target=None;self.detail_failed=None;
+        self.suggestions.clear();self.detail_cancel.store(true,Ordering::Relaxed);self.detail=None;self.detail_level=None;self.detail_target=None;self.detail_failed=None;
         if let Some(im)=&self.image{
             let mut preview=im.thumbnail(2400,2400).to_rgba8();
             let (w,h)=preview.dimensions();let _=pixels::adjust(preview.as_mut(),w,h,self.brightness as f64,self.contrast as f64,self.saturation as f64,self.sharpness as f64);
@@ -505,9 +498,9 @@ impl App{
             if p.strokes.is_empty(){return;}
             let trace=p.strokes.clone();let(w,h)=(p.width,p.height);let rev=self.revision;
             let tx=self.tx.clone();let ctx=ctx.clone();
-            self.plan_busy=true;self.show_marks=true;self.plan_verified=false;self.status="求積法：原画像走査中…".into();
+            self.plan_busy=true;self.plan_progress=0;self.plan_cancel=Arc::new(AtomicBool::new(false));let cancel=self.plan_cancel.clone();self.show_marks=true;self.plan_verified=false;self.status="求積法：原画像走査中…".into();
             #[cfg(not(target_arch="wasm32"))]
-            std::thread::spawn(move||{let _=tx.send(Message::Plan(rev,measure::plan_components(&trace,w,h)));ctx.request_repaint();});
+            std::thread::spawn(move||{let result=measure::plan_components_progress(&trace,w,h,|p|{if cancel.load(Ordering::Relaxed){return false;}let _=tx.send(Message::PlanProgress(rev,p));ctx.request_repaint();true});let _=tx.send(Message::Plan(rev,result));ctx.request_repaint();});
             #[cfg(target_arch="wasm32")]
             {let _=tx.send(Message::Plan(rev,measure::plan_components(&trace,w,h)));ctx.request_repaint();}
         }
@@ -547,6 +540,22 @@ impl App{
         let label=if p.cal_label.is_empty(){"手動入力"}else{p.cal_label.as_str()};
         if plan{let inside=p.marks.iter().filter(|m|!m.edge).count();report::plan_rows(p.width,p.height,inside,p.marks.len()-inside,cal,label,&p.plan_origin,self.plan_verified&&!p.plan_stale,jpg)}
         else{report::intercept_rows(&self.rows,p.overrides,cal,label,p.tolerance,jpg)}
+    }
+    fn export_boundaries(&mut self,ctx:&egui::Context,kind:&str){
+        let Some(p)=&self.p else{return;};
+        let name=p.name.rsplit_once('.').map_or(p.name.as_str(),|v|v.0).to_owned();
+        if kind=="svg"{match graintracer_rust::boundary_export::svg(&p.strokes,p.width,p.height){Ok(b)=>self.save(ctx,format!("{name}.boundaries.svg"),b),Err(e)=>self.status=e}return;}
+        let Some(raw)=&self.image else{return;};let im=raw.thumbnail(2400,2400).to_rgba8();
+        let im=if kind=="mask"{RgbaImage::new(im.width(),im.height())}else{im};
+        let strokes=p.strokes.clone();let(w,h)=(p.width,p.height);
+        let filename=if kind=="mask"{format!("{name}.boundaries.preview.png")}else{format!("{name}.preview.png")};
+        #[cfg(not(target_arch="wasm32"))]
+        {let tx=self.tx.clone();let ctx=ctx.clone();self.status="PNG生成中…".into();std::thread::spawn(move||{
+            let result=graintracer_rust::boundary_export::png(im,&strokes,w,h).and_then(|b|{let Some(path)=rfd::FileDialog::new().add_filter("PNG",&["png"]).set_file_name(&filename).save_file()else{return Ok("PNG出力をキャンセルしました".into());};std::fs::write(&path,b).map_err(|e|e.to_string())?;Ok(format!("PNGを保存しました：{}",path.display()))});
+            let _=tx.send(Message::Notice(result.unwrap_or_else(|e|format!("PNG出力失敗：{e}"))));ctx.request_repaint();
+        });}
+        #[cfg(target_arch="wasm32")]
+        match graintracer_rust::boundary_export::png(im,&strokes,w,h){Ok(b)=>self.save(ctx,filename,b),Err(e)=>self.status=e}
     }
     fn annotated(&self,plan:bool)->Result<(Vec<u8>,[u32;2]),String>{
         let p=self.p.as_ref().ok_or("No image")?;
@@ -620,6 +629,40 @@ impl App{
     }
 
 }
+#[cfg(not(target_arch="wasm32"))]
+fn full_hash<'a>(paths:impl Iterator<Item=&'a std::path::PathBuf>,cancel:&impl Fn()->bool)->Result<String,String>{
+    use std::io::Read;
+    let mut d=Sha256::new();let mut buf=vec![0;256*1024];
+    for path in paths{let mut f=std::fs::File::open(path).map_err(|e|e.to_string())?;loop{if cancel(){return Err("読み込みをキャンセルしました".into());}let n=f.read(&mut buf).map_err(|e|e.to_string())?;if n==0{break;}d.update(&buf[..n]);}}
+    Ok(format!("{:x}",d.finalize()))
+}
+#[cfg(not(target_arch="wasm32"))]
+fn read_paths(paths:Vec<std::path::PathBuf>,cancel:&impl Fn()->bool)->Result<Message,String>{
+    if cancel(){return Err("読み込みをキャンセルしました".into());}
+    let extension=|p:&std::path::Path|p.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+    if paths.iter().all(|p|p.is_dir()||matches!(extension(p).as_str(),"vsi"|"ets")){
+        return graintracer_rust::native_vsi::discover_paths(&paths,cancel).map(Message::VsiChoices);
+    }
+    if paths.len()!=1{return Err("通常画像またはJSONは1ファイルずつ開いてください".into());}
+    let path=&paths[0];let name=path.file_name().unwrap_or_default().to_string_lossy().into_owned();let ext=extension(path);
+    if ext=="bmp"{
+        let source=graintracer_rust::native_image::BmpSource::open(path)?;
+        let preview=source.region_cancel(0,0,source.header.width,source.header.height,2400,cancel)?;
+        return Ok(Message::Bmp(name,full_hash(std::iter::once(path),cancel)?,source,DynamicImage::ImageRgba8(preview)));
+    }
+    if matches!(ext.as_str(),"tif"|"tiff"){
+        let source=graintracer_rust::native_tiff::TiffSource::open(path)?;
+        let preview=source.region_cancel(0,0,source.width,source.height,2400,cancel)?;
+        return Ok(Message::Tiff(name,full_hash(std::iter::once(path),cancel)?,source,DynamicImage::ImageRgba8(preview)));
+    }
+    if !matches!(ext.as_str(),"png"|"jpg"|"jpeg"|"webp"|"json"){return Err("未対応のファイル形式".into());}
+    use std::io::Read;
+    let mut f=std::fs::File::open(path).map_err(|e|e.to_string())?;
+    if f.metadata().map_err(|e|e.to_string())?.len()>128*1024*1024{return Err("ファイルサイズ上限128 MiB".into());}
+    let mut b=Vec::new();let mut buf=vec![0;256*1024];
+    loop{if cancel(){return Err("読み込みをキャンセルしました".into());}let n=f.read(&mut buf).map_err(|e|e.to_string())?;if n==0{break;}if b.len()+n>128*1024*1024{return Err("ファイルサイズ上限128 MiB".into());}b.extend_from_slice(&buf[..n]);}
+    Ok(Message::Open(name,b,ext=="json"))
+}
 fn new_workbook(rows:&[Vec<String>],jpg:&[u8],size:[u32;2],stem:&str)->Result<Vec<u8>,String>{
     let mut book=rust_xlsxwriter::Workbook::new();let ws=book.add_worksheet();ws.set_name("測定結果").map_err(|e|e.to_string())?;
     let widths:Vec<f64>=if rows.first().is_some_and(|r|r.len()==17){vec![14.,18.,18.,18.,27.,18.,18.,20.,23.,23.,36.,20.,18.,32.,16.,20.,20.]}else{vec![16.,23.,18.,18.,27.,22.,24.,18.,18.,23.,23.,36.,18.,18.,24.,18.,22.,30.,20.,20.]};
@@ -671,17 +714,21 @@ fn line(im:&mut RgbaImage,a:(f64,f64),b:(f64,f64),width:f64,c:[u8;4]){
 }
 impl eframe::App for App{
     fn update(&mut self,ctx:&egui::Context,_:&mut eframe::Frame){
-        while let Ok(m)=self.rx.try_recv(){match m{Message::Open(n,b,j)=>self.status=match self.load(ctx,n,b,j){Ok(())=>"読み込み完了".into(),Err(e)=>e},Message::Notice(s)=>self.status=s,
+        while let Ok(m)=self.rx.try_recv(){let m=match m{Message::Loaded(id,m)=>{if id!=self.load_epoch.load(Ordering::Relaxed){continue;}self.loading=false;*m},other=>other};match m{Message::Loaded(_,_)=>{},Message::PlanProgress(rev,p)=>{if rev==self.revision&&self.plan_busy{self.plan_progress=p;}},Message::Open(n,b,j)=>self.status=match self.load(ctx,n,b,j){Ok(())=>"読み込み完了".into(),Err(e)=>e},Message::Notice(s)=>self.status=s,
             #[cfg(not(target_arch="wasm32"))]
             Message::Bmp(name,hash,source,preview)=>self.load_bmp(ctx,name,hash,source,preview),
             #[cfg(not(target_arch="wasm32"))] Message::VsiChoices(choices)=>{self.vsi_choices=choices;self.vsi_choice=0;self.open_vsi_choice(ctx);},
             #[cfg(not(target_arch="wasm32"))] Message::Vsi(name,hash,source,preview)=>self.load_vsi(ctx,name,hash,source,preview),
             #[cfg(not(target_arch="wasm32"))] Message::Tiff(name,hash,source,preview)=>self.load_tiff(ctx,name,hash,source,preview),
             Message::Detail(key,result)=>{self.detail_inflight=false;if self.detail_target.as_ref()==Some(&key){match result{Ok(im)=>{let(w,h)=im.dimensions();let c=egui::ColorImage::from_rgba_unmultiplied([w as usize,h as usize],im.as_raw());self.detail=Some(DetailView{key,texture:ctx.load_texture("detail",c,egui::TextureOptions::LINEAR)});},Err(e)=>{self.detail_failed=Some(key);self.status=format!("詳細表示失敗：{e}");}}}},
-            Message::Plan(rev,result)=>{self.plan_busy=false;if rev==self.revision{match result{Ok(m)=>{self.mark_dirty();{let p=self.p.as_mut().unwrap();p.marks=Arc::new(m);p.plan_stale=false;p.plan_origin="auto".into();p.plan_verified_saved=false;}self.status="求積法：暫定検出完了（目視確認してください）".into();},Err(e)=>self.status=e}}}}}
+            Message::Plan(rev,result)=>{self.plan_busy=false;self.plan_progress=0;if rev==self.revision{match result{Ok(m)=>{self.mark_dirty();{let p=self.p.as_mut().unwrap();p.marks=Arc::new(m);p.plan_stale=false;p.plan_origin="auto".into();p.plan_verified_saved=false;}self.status="求積法：暫定検出完了（目視確認してください）".into();},Err(e)=>self.status=e}}}}}
+        #[cfg(not(target_arch="wasm32"))]
+        {let paths=ctx.input(|i|i.raw.dropped_files.iter().filter_map(|f|f.path.clone()).collect::<Vec<_>>());if !paths.is_empty(){self.start_paths(ctx,paths);}}
+        let old_visibility=(self.show_intercepts,self.show_marks);
+        let old_ribbon=(self.tab,self.collapsed);
         if ctx.input(|i|i.modifiers.command&&i.key_pressed(egui::Key::Z)){self.history(ctx.input(|i|i.modifiers.shift));}
         if ctx.input(|i|i.modifiers.command&&i.key_pressed(egui::Key::Y)){self.history(true);}
-        if ctx.input(|i|i.key_pressed(egui::Key::Escape)){self.cancel_draft();}
+        if ctx.input(|i|i.key_pressed(egui::Key::Escape)){if self.loading{self.cancel_load();}else if self.plan_busy{self.plan_cancel.store(true,Ordering::Relaxed);}else{self.cancel_draft();}}
         if ctx.input(|i|i.key_pressed(egui::Key::Enter))&&self.tool==Tool::Polyline{self.finish();}
         if ctx.input(|i|i.modifiers.command&&i.key_pressed(egui::Key::S)){self.export(ctx,"json",false);}
         if ctx.input(|i|i.modifiers.command&&i.key_pressed(egui::Key::F1)){self.collapsed=!self.collapsed;}
@@ -696,8 +743,9 @@ impl eframe::App for App{
             });
             ui.separator();
             egui::ScrollArea::horizontal().id_salt("tabs").show(ui,|ui|{
-                ui.horizontal(|ui|{for(t,n)in[(Tab::File,"ファイル"),(Tab::Draw,"描画"),(Tab::Edit,"線の編集"),(Tab::Display,"表示"),(Tab::Quality,"画質調整"),(Tab::Scale,"スケール設定"),(Tab::Intercept,"切片法"),(Tab::Plan,"求積法"),(Tab::Settings,"設定")]{if ribbon_tab(ui,n,self.tab==t){self.tab=t;}}if ui.button(if self.collapsed{"リボンを展開"}else{"リボンを折りたたむ"}).clicked(){self.collapsed=!self.collapsed;}});
+                ui.horizontal(|ui|{for(t,n)in[(Tab::File,"ファイル"),(Tab::Draw,"描画"),(Tab::Edit,"線の編集"),(Tab::Display,"表示"),(Tab::Quality,"画質調整"),(Tab::Scale,"スケール設定"),(Tab::Intercept,"切片法"),(Tab::Plan,"求積法"),(Tab::Settings,"設定")]{let r=ribbon_tab(ui,n,self.tab==t);if r.clicked(){self.tab=t;self.collapsed=false;r.request_focus();}if r.double_clicked(){self.collapsed=true;}if r.has_focus(){let tabs=[Tab::File,Tab::Draw,Tab::Edit,Tab::Display,Tab::Quality,Tab::Scale,Tab::Intercept,Tab::Plan,Tab::Settings];let i=tabs.iter().position(|v|*v==t).unwrap_or(0);let next=ui.input(|v|if v.key_pressed(egui::Key::ArrowRight){Some((i+1)%tabs.len())}else if v.key_pressed(egui::Key::ArrowLeft){Some((i+tabs.len()-1)%tabs.len())}else if v.key_pressed(egui::Key::Home){Some(0)}else if v.key_pressed(egui::Key::End){Some(tabs.len()-1)}else{None});if let Some(i)=next{self.tab=tabs[i];self.collapsed=false;ui.memory_mut(|m|m.surrender_focus(r.id));self.ribbon_focus=true;}}if self.ribbon_focus&&self.tab==t{r.request_focus();self.ribbon_focus=false;}}if ui.button(if self.collapsed{"リボンを展開"}else{"リボンを折りたたむ"}).clicked(){self.collapsed=!self.collapsed;}});
             });
+            if self.loading{ui.horizontal(|ui|{ui.spinner();ui.label("画像／フォルダ読み込み中");if ui.button("読み込みをキャンセル").clicked(){self.cancel_load();}});}
             if self.collapsed{return;}
             ui.separator();
             egui::ScrollArea::horizontal().id_salt("ribbon_controls").show(ui,|ui|{
@@ -713,7 +761,7 @@ impl eframe::App for App{
                             if previous!=self.vsi_choice{self.open_vsi_choice(ctx);}if ui.button("選択画像を開く／再試行").clicked(){self.open_vsi_choice(ctx);}
                          }}
                     });ui.separator();
-                    ribbon_group(ui,"作業・出力",|ui|{if ui.button("作業を開く（JSON）").clicked(){self.open(ctx,true);}if ui.button("作業JSON保存").clicked(){self.export(ctx,"json",false);}});
+                    ribbon_group(ui,"作業・出力",|ui|{if ui.button("作業を開く（JSON）").clicked(){self.open(ctx,true);}if ui.button("作業JSON保存").clicked(){self.export(ctx,"json",false);}for (k,n) in [("svg","SVG出力"),("png","合成PNG出力"),("mask","透過PNG出力")]{if ui.add_enabled(self.p.is_some()&&!self.loading,egui::Button::new(n)).clicked(){self.export_boundaries(ctx,k);}}});
                 });},
                 Tab::Draw=>{ui.horizontal(|ui|{
                     ribbon_group(ui,"描画ツール",|ui|{for(t,n)in[(Tool::Free,"ペン"),(Tool::Polyline,"折れ線"),(Tool::Line,"直線"),(Tool::Erase,"線を削除"),(Tool::Pan,"移動")]{if ui.selectable_label(self.tool==t,n).clicked(){self.choose_tool(t);}}if ui.add_enabled(self.tool==Tool::Polyline&&self.draft.len()>1,egui::Button::new("折れ線確定")).clicked(){self.finish();}});
@@ -795,7 +843,7 @@ impl eframe::App for App{
                 ui.horizontal(|ui|{for(i,r)in rows.iter().enumerate(){ui.vertical(|ui|{ui.strong(format!("{}：{}",r.name,fmt(measure::mean_intercept(std::slice::from_ref(r),cal))));ui.small(format!("長さ {:.2} {} / 自動 {} / 統合 {}{}",r.length*cal[usize::from(r.vertical)],if calibrated{"µm"}else{"px"},self.rows[i].count,r.merged,if self.rows[i].overlap{" / 重なり"}else{""}));let mut n=r.count;if step_f64(ui,&mut n,0.,1e9,0.5){if let Some(p)=&mut self.p{p.overrides[i]=Some(n);}self.mark_dirty();}});}});
                 ui.label(format!("全方向 {} ｜ 横 {} ｜ 縦 {}",fmt(measure::mean_intercept(&rows,cal)),fmt(measure::mean_intercept(rows.get(..3).unwrap_or(&[]),cal)),fmt(measure::mean_intercept(rows.get(3..).unwrap_or(&[]),cal))));if !rows.is_empty(){let count=rows.iter().map(|r|r.count).sum::<f64>();ui.small(if rows.iter().any(|r|r.overlap){"測定線と粒界の重なりあり。補正交点数を入力してください。"}else if count<50.{"合計50交点未満。三重点・接触・未トレース粒界を目視確認してください。"}else{"自動交点は幾何学的集計です。目視確認してください。"});}
                 },
-                Tab::Plan=>{ui.horizontal(|ui|{ui.checkbox(&mut self.show_marks,"粒マーカー表示");if ui.add_enabled(!self.plan_busy,egui::Button::new("画像全体から粒を検出")).clicked(){self.auto_plan(ctx);}for(t,n)in[(Tool::Inside,"内部粒 +1"),(Tool::Edge,"境界粒 +0.5"),(Tool::RemoveMark,"マーカー削除")]{if ui.selectable_label(self.tool==t,n).clicked(){self.choose_tool(t);self.show_marks=true;}}
+                Tab::Plan=>{ui.horizontal(|ui|{ui.checkbox(&mut self.show_marks,"粒マーカー表示");if self.plan_busy{ui.add(egui::ProgressBar::new(self.plan_progress as f32/100.).desired_width(110.).show_percentage());if ui.button("計算をキャンセル").clicked(){self.plan_cancel.store(true,Ordering::Relaxed);}}if ui.add_enabled(!self.plan_busy,egui::Button::new("画像全体から粒を検出")).clicked(){self.auto_plan(ctx);}for(t,n)in[(Tool::Inside,"内部粒 +1"),(Tool::Edge,"境界粒 +0.5"),(Tool::RemoveMark,"マーカー削除")]{if ui.selectable_label(self.tool==t,n).clicked(){self.choose_tool(t);self.show_marks=true;}}
                     if ui.button("計数終了").clicked(){self.choose_tool(Tool::Free);}
                     if ui.button("リセット").clicked(){self.mark_dirty();if let Some(p)=&mut self.p{p.marks=Arc::new(vec![]);p.plan_stale=false;p.plan_origin="manual".into();p.plan_verified_saved=false;}self.revision=self.revision.wrapping_add(1);self.plan_verified=false;}
                     if ui.add_enabled(!self.plan_busy&&self.p.as_ref().is_some_and(|p|!p.marks.is_empty()&&!p.plan_stale),egui::Button::new("目視確認済みにする")).clicked(){self.plan_verified=true;if let Some(p)=&mut self.p{p.plan_verified_saved=true;}self.mark_dirty();self.choose_tool(Tool::Free);}
@@ -851,6 +899,7 @@ impl eframe::App for App{
             if response.clicked_by(egui::PointerButton::Primary){if let Some(pos)=response.interact_pointer_pos(){self.click(world(pos));}}
             if response.clicked_by(egui::PointerButton::Secondary)&&self.tool==Tool::Polyline{self.finish();}
         });
+        if old_visibility!=(self.show_intercepts,self.show_marks)&&self.p.is_some(){self.mark_dirty();}if old_ribbon!=(self.tab,self.collapsed){self.ui_prefs.tab=self.tab;self.ui_prefs.collapsed=self.collapsed;let _=self.ui_prefs.save();}
         let prefs=self.brush_preferences();if prefs!=self.last_prefs{self.last_prefs=prefs.clone();if self.p.is_some(){self.mark_dirty();}
             #[cfg(not(target_arch="wasm32"))]
             if let Ok(path)=UiPreferences::path(){if let Ok(b)=serde_json::to_vec(&prefs){let _=workspace::write_json(&path.with_file_name("brush-settings.json"),&b);}}
@@ -858,12 +907,12 @@ impl eframe::App for App{
         if self.dirty{let wait=std::time::Duration::from_millis(400);let elapsed=self.changed_at.elapsed();if elapsed>=wait{self.flush_autosave();}else{ctx.request_repaint_after(wait-elapsed);}}
     }
 }
-impl Drop for App{fn drop(&mut self){self.flush_autosave();}}
+impl Drop for App{fn drop(&mut self){self.load_epoch.fetch_add(1,Ordering::Relaxed);self.detail_cancel.store(true,Ordering::Relaxed);self.plan_cancel.store(true,Ordering::Relaxed);self.flush_autosave();}}
 #[cfg(not(target_arch="wasm32"))]
 fn run_app()->eframe::Result<()>{
     let options=eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1280.0,900.0]).with_min_inner_size([760.0,500.0]),..Default::default()};
     eframe::run_native("GrainTracer Manual — Rust",options,Box::new(|cc|{
-        let mut app=App::new();app.ui_prefs.apply(&cc.egui_ctx);
+        let mut app=App::new();app.ui_prefs.apply(&cc.egui_ctx);app.tab=app.ui_prefs.tab;app.collapsed=app.ui_prefs.collapsed;
         if let Ok(path)=UiPreferences::path(){if let Ok(b)=std::fs::read(path.with_file_name("brush-settings.json")){if let Ok(v)=serde_json::from_slice::<Value>(&b){app.restore_brush(&v);}}}app.last_prefs=app.brush_preferences();
         #[cfg(target_os="windows")]
         {
