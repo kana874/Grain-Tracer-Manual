@@ -36,7 +36,7 @@ enum Message{ Open(String,Vec<u8>,bool), Notice(String), Plan(u64,Result<Vec<Mar
     #[cfg(not(target_arch="wasm32"))] Vsi(String,String,graintracer_rust::native_vsi::EtsSource,DynamicImage),
     #[cfg(not(target_arch="wasm32"))] Tiff(String,String,graintracer_rust::native_tiff::TiffSource,DynamicImage),
     Detail(DetailKey,Result<RgbaImage,String>),
-    Loaded(u64,Box<Message>), PlanProgress(u64,u32)
+    Loaded(u64,Box<Message>), PlanProgress(u64,u32), Decoded(Project,DynamicImage)
 }
 #[derive(Clone,Copy,PartialEq)]enum Tool{Free,Polyline,Line,Erase,Pan,Select,Inside,Edge,RemoveMark,Scale}
 #[derive(Clone,Copy,PartialEq,Serialize,Deserialize)]enum Tab{File,Draw,Edit,Display,Quality,Scale,Intercept,Plan,Settings}
@@ -313,7 +313,7 @@ impl App{
     }
     fn begin_load(&mut self)->u64{
         self.detail_cancel.store(true,Ordering::Relaxed);
-        self.loading=true;self.status="読み込み中…".into();
+        self.loading=true;self.detail_target=None;self.detail_failed=None;self.status="読み込み中…".into();
         self.load_epoch.fetch_add(1,Ordering::Relaxed).wrapping_add(1)
     }
     fn cancel_load(&mut self){
@@ -394,17 +394,14 @@ impl App{
             self.undo.clear();self.redo.clear();self.draft.clear();self.selected=None;self.revision=self.revision.wrapping_add(1);
             self.update_texture(ctx);self.recalc();self.mark_dirty();return Ok(());
         }
-        let reader=image::ImageReader::new(std::io::Cursor::new(&b)).with_guessed_format().map_err(|e|e.to_string())?;
-        let(w,h)=reader.into_dimensions().map_err(|e|e.to_string())?;
-        if w==0||h==0||u64::from(w)*u64::from(h)>24_000_000{return Err("Image exceeds 24 MP alpha full-decode limit; tiled reader not ported".into());}
-        let mut reader=image::ImageReader::new(std::io::Cursor::new(&b)).with_guessed_format().map_err(|e|e.to_string())?;
-        let mut limits=image::Limits::default();limits.max_alloc=Some(256*1024*1024);reader.limits(limits);
-        let im=reader.decode().map_err(|e|e.to_string())?;
-        let mut p=Project::new(name.clone(),format!("{:x}",Sha256::digest(&b)),w,h);p.source=json!({"name":name,"size":b.len(),"width":w,"height":h,"bitDepth":0,"fingerprint":workspace::fingerprint_bytes(&b,w,h,0)});self.p=Some(p);
+        let (p,im)=decode_regular(name,b,&||false)?;self.apply_decoded(ctx,p,im);Ok(())
+    }
+    fn apply_decoded(&mut self,ctx:&egui::Context,p:Project,im:DynamicImage){
+        self.flush_autosave();self.p=Some(p);
         self.image=Some(im);
         #[cfg(not(target_arch="wasm32"))]
         {self.bmp=None;self.ets=None;self.tiff=None;}
-        self.cal=[1.,1.];self.undo.clear();self.redo.clear();self.draft.clear();self.rows.clear();self.selected=None;self.revision=self.revision.wrapping_add(1);self.plan_verified=false;self.fit=true;self.update_texture(ctx);self.recalc();self.restore_autosave(ctx);Ok(())
+        self.cal=[1.,1.];self.undo.clear();self.redo.clear();self.draft.clear();self.rows.clear();self.selected=None;self.revision=self.revision.wrapping_add(1);self.plan_verified=false;self.fit=true;self.update_texture(ctx);self.recalc();self.restore_autosave(ctx);self.status="画像読み込み完了".into();
     }
     #[cfg(not(target_arch="wasm32"))]
     fn load_bmp(&mut self,ctx:&egui::Context,name:String,hash:String,source:graintracer_rust::native_image::BmpSource,preview:DynamicImage){
@@ -451,7 +448,7 @@ impl App{
         let bottom=((rect.height()-self.offset.y)/self.zoom).ceil().clamp(0.,p.height as f32) as u32;
         if right<=x||bottom<=y{return;}
         let key=DetailKey{hash:p.hash.clone(),rect:[x,y,right-x,bottom-y],quality:[self.brightness,self.contrast,self.saturation,self.sharpness]};
-        if self.detail_target.as_ref()!=Some(&key){self.detail_cancel.store(true,Ordering::Relaxed);self.detail_target=Some(key.clone());self.detail_changed=std::time::Instant::now();}
+        if self.detail_target.as_ref()!=Some(&key){self.detail_failed=None;self.detail_cancel.store(true,Ordering::Relaxed);self.detail_target=Some(key.clone());self.detail_changed=std::time::Instant::now();}
         if self.detail_inflight||self.detail.as_ref().is_some_and(|d|d.key==key)||self.detail_failed.as_ref()==Some(&key){return;}
         let delay=std::time::Duration::from_millis(120);let elapsed=self.detail_changed.elapsed();
         if elapsed<delay{ctx.request_repaint_after(delay-elapsed);return;}
@@ -494,12 +491,12 @@ impl App{
         let mut rows=self.rows.clone();if let Some(p)=&self.p{for (i,r) in rows.iter_mut().enumerate(){if let Some(n)=p.overrides[i]{r.count=n;r.overlap=false;}}}rows
     }
     fn auto_plan(&mut self,ctx:&egui::Context){
-        if self.plan_busy{return;}
+        if self.plan_busy||self.loading{return;}
         if let Some(p)=&self.p{
             if p.strokes.is_empty(){return;}
             let trace=p.strokes.clone();let(w,h)=(p.width,p.height);let rev=self.revision;
             let tx=self.tx.clone();let ctx=ctx.clone();
-            self.plan_busy=true;self.plan_progress=0;self.plan_cancel=Arc::new(AtomicBool::new(false));let cancel=self.plan_cancel.clone();self.show_marks=true;self.plan_verified=false;self.status="求積法：原画像走査中…".into();
+            self.plan_busy=true;self.plan_progress=0;self.plan_cancel=Arc::new(AtomicBool::new(false));let cancel=self.plan_cancel.clone();self.show_marks=true;self.status="求積法：原画像走査中…".into();
             #[cfg(not(target_arch="wasm32"))]
             std::thread::spawn(move||{let result=measure::plan_components_progress(&trace,w,h,|p|{if cancel.load(Ordering::Relaxed){return false;}let _=tx.send(Message::PlanProgress(rev,p));ctx.request_repaint();true});let _=tx.send(Message::Plan(rev,result));ctx.request_repaint();});
             #[cfg(target_arch="wasm32")]
@@ -662,7 +659,19 @@ fn read_paths(paths:Vec<std::path::PathBuf>,cancel:&impl Fn()->bool)->Result<Mes
     if f.metadata().map_err(|e|e.to_string())?.len()>128*1024*1024{return Err("ファイルサイズ上限128 MiB".into());}
     let mut b=Vec::new();let mut buf=vec![0;256*1024];
     loop{if cancel(){return Err("読み込みをキャンセルしました".into());}let n=f.read(&mut buf).map_err(|e|e.to_string())?;if n==0{break;}if b.len()+n>128*1024*1024{return Err("ファイルサイズ上限128 MiB".into());}b.extend_from_slice(&buf[..n]);}
-    Ok(Message::Open(name,b,ext=="json"))
+    if ext=="json"{Ok(Message::Open(name,b,true))}else{let (p,im)=decode_regular(name,b,cancel)?;Ok(Message::Decoded(p,im))}
+}
+fn decode_regular(name:String,b:Vec<u8>,cancel:&impl Fn()->bool)->Result<(Project,DynamicImage),String>{
+    if cancel(){return Err("読み込みをキャンセルしました".into());}
+    let reader=image::ImageReader::new(std::io::Cursor::new(&b)).with_guessed_format().map_err(|e|e.to_string())?;
+    let(w,h)=reader.into_dimensions().map_err(|e|e.to_string())?;
+    if w==0||h==0||u64::from(w)*u64::from(h)>24_000_000{return Err("画像の全体展開上限24MP".into());}
+    let mut reader=image::ImageReader::new(std::io::Cursor::new(&b)).with_guessed_format().map_err(|e|e.to_string())?;
+    let mut limits=image::Limits::default();limits.max_alloc=Some(256*1024*1024);reader.limits(limits);
+    let im=reader.decode().map_err(|e|e.to_string())?;
+    if cancel(){return Err("読み込みをキャンセルしました".into());}
+    let mut p=Project::new(name.clone(),format!("{:x}",Sha256::digest(&b)),w,h);p.source=json!({"name":name,"size":b.len(),"width":w,"height":h,"bitDepth":0,"fingerprint":workspace::fingerprint_bytes(&b,w,h,0)});
+    Ok((p,im))
 }
 fn new_workbook(rows:&[Vec<String>],jpg:&[u8],size:[u32;2],stem:&str)->Result<Vec<u8>,String>{
     let mut book=rust_xlsxwriter::Workbook::new();let ws=book.add_worksheet();ws.set_name("測定結果").map_err(|e|e.to_string())?;
@@ -715,16 +724,16 @@ fn line(im:&mut RgbaImage,a:(f64,f64),b:(f64,f64),width:f64,c:[u8;4]){
 }
 impl eframe::App for App{
     fn update(&mut self,ctx:&egui::Context,_:&mut eframe::Frame){
-        while let Ok(m)=self.rx.try_recv(){let m=match m{Message::Loaded(id,m)=>{if id!=self.load_epoch.load(Ordering::Relaxed){continue;}self.loading=false;*m},other=>other};match m{Message::Loaded(_,_)=>{},Message::PlanProgress(rev,p)=>{if rev==self.revision&&self.plan_busy{self.plan_progress=p;}},Message::Open(n,b,j)=>self.status=match self.load(ctx,n,b,j){Ok(())=>"読み込み完了".into(),Err(e)=>e},Message::Notice(s)=>self.status=s,
+        while let Ok(m)=self.rx.try_recv(){let m=match m{Message::Loaded(id,m)=>{if id!=self.load_epoch.load(Ordering::Relaxed){continue;}self.loading=false;*m},other=>other};match m{Message::Loaded(_,_)=>{},Message::PlanProgress(rev,p)=>{if rev==self.revision&&self.plan_busy{self.plan_progress=p;}},Message::Decoded(p,im)=>self.apply_decoded(ctx,p,im),Message::Open(n,b,j)=>self.status=match self.load(ctx,n,b,j){Ok(())=>"読み込み完了".into(),Err(e)=>e},Message::Notice(s)=>self.status=s,
             #[cfg(not(target_arch="wasm32"))]
             Message::Bmp(name,hash,source,preview)=>self.load_bmp(ctx,name,hash,source,preview),
             #[cfg(not(target_arch="wasm32"))] Message::VsiChoices(choices)=>{self.vsi_choices=choices;self.vsi_choice=0;self.open_vsi_choice(ctx);},
             #[cfg(not(target_arch="wasm32"))] Message::Vsi(name,hash,source,preview)=>self.load_vsi(ctx,name,hash,source,preview),
             #[cfg(not(target_arch="wasm32"))] Message::Tiff(name,hash,source,preview)=>self.load_tiff(ctx,name,hash,source,preview),
-            Message::Detail(key,result)=>{self.detail_inflight=false;if self.detail_target.as_ref()==Some(&key){match result{Ok(im)=>{let(w,h)=im.dimensions();let c=egui::ColorImage::from_rgba_unmultiplied([w as usize,h as usize],im.as_raw());#[cfg(not(target_arch="wasm32"))]
+            Message::Detail(key,result)=>{self.detail_inflight=false;if !self.detail_cancel.load(Ordering::Relaxed)&&self.detail_target.as_ref()==Some(&key){match result{Ok(im)=>{let(w,h)=im.dimensions();let c=egui::ColorImage::from_rgba_unmultiplied([w as usize,h as usize],im.as_raw());#[cfg(not(target_arch="wasm32"))]
                 {self.detail_level=self.ets.as_ref().map(|s|s.detail_level(key.rect[2],key.rect[3],2048));}
                 self.detail=Some(DetailView{key,texture:ctx.load_texture("detail",c,egui::TextureOptions::LINEAR)});},Err(e)=>{self.detail_failed=Some(key);self.status=format!("詳細表示失敗：{e}");}}}},
-            Message::Plan(rev,result)=>{self.plan_busy=false;self.plan_progress=0;if rev==self.revision&&!self.plan_cancel.load(Ordering::Relaxed){match result{Ok(m)=>{self.mark_dirty();{let p=self.p.as_mut().unwrap();p.marks=Arc::new(m);p.plan_stale=false;p.plan_origin="auto".into();p.plan_verified_saved=false;}self.status="求積法：暫定検出完了（目視確認してください）".into();},Err(e)=>self.status=e}}}}}
+            Message::Plan(rev,result)=>{self.plan_busy=false;self.plan_progress=0;if rev==self.revision&&!self.plan_cancel.load(Ordering::Relaxed){match result{Ok(m)=>{self.mark_dirty();{let p=self.p.as_mut().unwrap();p.marks=Arc::new(m);p.plan_stale=false;p.plan_origin="auto".into();p.plan_verified_saved=false;}self.plan_verified=false;self.status="求積法：暫定検出完了（目視確認してください）".into();},Err(e)=>self.status=e}}}}}
         #[cfg(not(target_arch="wasm32"))]
         {let paths=ctx.input(|i|i.raw.dropped_files.iter().filter_map(|f|f.path.clone()).collect::<Vec<_>>());if !paths.is_empty(){self.start_paths(ctx,paths);}}
         let old_visibility=(self.show_intercepts,self.show_marks);
@@ -859,7 +868,7 @@ impl eframe::App for App{
             }
             });
         });
-        egui::TopBottomPanel::bottom("status").frame(egui::Frame::new().fill(self.ui_prefs.panel()).inner_margin(egui::Margin::symmetric(8,4))).show(ctx,|ui|{ui.horizontal(|ui|{ui.label(&self.status);ui.separator();ui.label(&self.save_state);});if let Some(p)=&self.p{ui.horizontal(|ui|{ui.label(format!("{} × {} px | {} strokes | {:.0}% | {}",p.width,p.height,p.strokes.len(),self.zoom*100.,if p.calibration.is_some(){"校正済み"}else{"未校正 (px)"}));ui.separator();ui.label(if self.detail_inflight{"詳細画像取得中".into()}else if self.detail.is_some(){self.detail_level.map(|n|format!("詳細表示 L{n}")).unwrap_or("詳細表示".into())}else{"プレビュー表示".into()});#[cfg(not(target_arch="wasm32"))] if let Some(s)=&self.ets{ui.label(format!("{} ｜ {}レベル ｜ {:.1} MiB",s.compression_name(),s.level_count(),s.file_size() as f64/1048576.));}});}});
+        egui::TopBottomPanel::bottom("status").frame(egui::Frame::new().fill(self.ui_prefs.panel()).inner_margin(egui::Margin::symmetric(8,4))).show(ctx,|ui|{ui.horizontal(|ui|{ui.label(&self.status);ui.separator();ui.label(&self.save_state);});if let Some(p)=&self.p{ui.horizontal(|ui|{ui.label(format!("{} × {} px | {} strokes | {:.0}% | {}",p.width,p.height,p.strokes.len(),self.zoom*100.,if p.calibration.is_some(){"校正済み"}else{"未校正 (px)"}));ui.separator();ui.label(if self.detail_inflight{"詳細画像取得中".into()}else if self.detail.is_some(){self.detail_level.map(|n|format!("詳細表示 L{n}")).unwrap_or("詳細表示".into())}else{"プレビュー表示".into()});if self.detail_inflight&&!self.loading&&ui.small_button("詳細取得を中断").clicked(){self.detail_cancel.store(true,Ordering::Relaxed);self.detail_failed=self.detail_target.clone();self.status="詳細画像取得を中断しました".into();}#[cfg(not(target_arch="wasm32"))] if let Some(s)=&self.ets{ui.label(format!("{} ｜ {}レベル ｜ {:.1} MiB",s.compression_name(),s.level_count(),s.file_size() as f64/1048576.));}});}});
         egui::CentralPanel::default().frame(egui::Frame::new().fill(self.ui_prefs.canvas())).show(ctx,|ui|{
             let (rect,response)=ui.allocate_exact_size(ui.available_size().max(Vec2::splat(1.)),Sense::click_and_drag());self.view_size=rect.size();
             let Some(p)=&self.p else{ui.painter().text(rect.center(),egui::Align2::CENTER_CENTER,"画像ファイルを開いてください\n元画像は変更されません",egui::FontId::proportional(self.ui_prefs.font_size),self.ui_prefs.hint());return;};let (w,h)=(p.width as f32,p.height as f32);
@@ -898,13 +907,13 @@ impl eframe::App for App{
             }
             if self.show_intercepts{for r in &self.rows{let(a,b)=if r.vertical{(Point{x:r.position,y:0.},Point{x:r.position,y:f64::from(p.height)})}else{(Point{x:0.,y:r.position},Point{x:f64::from(p.width),y:r.position})};painter.line_segment([screen(a),screen(b)],egui::Stroke::new(1.5_f32,if r.vertical{Color32::from_rgb(66,197,255)}else{Color32::from_rgb(255,220,72)}));for &h in &r.hits{let q=if r.vertical{Point{x:r.position,y:h}}else{Point{x:h,y:r.position}};painter.circle_filled(screen(q),3.,Color32::from_rgb(255,64,64));painter.circle_stroke(screen(q),3.,egui::Stroke::new(1.0_f32,Color32::WHITE));}}}
             if self.show_marks&&!p.plan_stale{for m in p.marks.iter(){painter.circle_filled(screen(Point{x:m.x,y:m.y}),4.,if m.edge{Color32::GOLD}else{Color32::GREEN});}}
-            if self.tool==Tool::Free{
+            if self.tool==Tool::Free&&!self.loading{
                 if response.drag_started_by(egui::PointerButton::Primary){self.draft.clear();if let Some(pos)=response.interact_pointer_pos(){let q=world(pos);if self.p.as_ref().is_some_and(|p|p.in_bounds(q)){self.draft.push(self.snap_point(q));}}}
                 if response.dragged_by(egui::PointerButton::Primary){if let Some(pos)=response.interact_pointer_pos(){let q=world(pos);if !self.draft.is_empty()&&self.p.as_ref().is_some_and(|p|p.in_bounds(q))&&self.draft.last().is_some_and(|a|(a.x-q.x).hypot(a.y-q.y)>0.3){self.draft.push(q);}}}
                 if response.drag_stopped_by(egui::PointerButton::Primary){if let Some(q)=self.draft.last().copied(){let snap=self.snap_point(q);if let Some(last)=self.draft.last_mut(){*last=snap;}}self.finish();self.draft.clear();}
             }
-            if response.clicked_by(egui::PointerButton::Primary){if let Some(pos)=response.interact_pointer_pos(){self.click(world(pos));}}
-            if response.clicked_by(egui::PointerButton::Secondary)&&self.tool==Tool::Polyline{self.finish();}
+            if !self.loading&&response.clicked_by(egui::PointerButton::Primary){if let Some(pos)=response.interact_pointer_pos(){self.click(world(pos));}}
+            if !self.loading&&response.clicked_by(egui::PointerButton::Secondary)&&self.tool==Tool::Polyline{self.finish();}
         });
         if old_visibility!=(self.show_intercepts,self.show_marks)&&self.p.is_some(){self.mark_dirty();}if old_ribbon!=(self.tab,self.collapsed){self.ui_prefs.tab=self.tab;self.ui_prefs.collapsed=self.collapsed;let _=self.ui_prefs.save();}
         let prefs=self.brush_preferences();if prefs!=self.last_prefs{self.last_prefs=prefs.clone();if self.p.is_some(){self.mark_dirty();}
