@@ -2,6 +2,7 @@ pub mod measure;
 pub mod pixels;
 pub mod bitmap;
 pub mod report;
+pub mod boundary_export;
 pub mod workspace;
 pub mod xlsx_append;
 #[cfg(not(target_arch="wasm32"))]
