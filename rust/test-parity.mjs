@@ -43,3 +43,16 @@ const {createHash}=await import("node:crypto");
 const parts=[Buffer.from("123|100|120|24"),Buffer.from([1,2,3]),Buffer.from([4,5]),Buffer.from([6])];
 assert.equal(rust.sha256_parts(...parts),createHash("sha256").update(Buffer.concat(parts)).digest("hex"));
 console.log("Report metrics, CSV and source fingerprint parity passed.");
+
+const r=JSON.parse(rust.measure_intersections(JSON.stringify([square]),100,100,0));
+const report=JSON.parse(rust.intercept_report(JSON.stringify(r),JSON.stringify([null,null,null,null,null,null]),JSON.stringify({x:.5,y:.5}),"手動入力",0,100,100));
+assert.equal(report.length,10);assert.equal(report[0].length,17);
+const plan=JSON.parse(rust.plan_report(100,100,2,2,JSON.stringify({x:.5,y:.5}),"手動入力","auto",true,100,100));
+assert.equal(plan[0].length,20);assert.equal(plan[1][2],"3");
+const pr=[];approx(JSON.parse(rust.plan_components_with_progress(JSON.stringify([square]),100,100,n=>pr.push(n))),JSON.parse(rust.plan_components(JSON.stringify([square]),100,100)));assert.equal(pr[0],0);assert.equal(pr.at(-1),1);
+const svg=new TextDecoder().decode(rust.boundary_svg(JSON.stringify([square]),100,100));assert.ok(svg.includes('stroke-linejoin="round"'));
+const png=rust.boundary_png(new Uint8Array(100*100*4),100,100,JSON.stringify([square]),100,100);assert.deepEqual(Array.from(png.slice(0,8)),[137,80,78,71,13,10,26,10]);
+const project={format:"graintracer-manual",formatVersion:1,source:{fingerprint:"abc",width:100,height:100},strokes:[square]};
+approx(JSON.parse(rust.workspace_validate(JSON.stringify(project),"abc",100,100)),[square]);
+assert.throws(()=>rust.workspace_validate(JSON.stringify(project),"wrong",100,100));
+console.log("Native shared report, plan progress, SVG/PNG and workspace validation passed.");
