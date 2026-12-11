@@ -46,13 +46,17 @@ impl TiffSource{
   Ok(Self{path:path.into(),width:w,height:h,bit_depth:channels*8,calibration,size,channels,photo,rows,offsets})
  }
  pub fn region(&self,x:u32,y:u32,w:u32,h:u32,max:u32)->Result<RgbaImage,String>{
+  self.region_cancel(x,y,w,h,max,||false)
+ }
+ pub fn region_cancel(&self,x:u32,y:u32,w:u32,h:u32,max:u32,cancel:impl Fn()->bool)->Result<RgbaImage,String>{
+  if cancel(){return Err("読み込みをキャンセルしました".into());}
   if w==0||h==0||max==0||x>=self.width||y>=self.height||w>self.width-x||h>self.height-y{return Err("TIFF範囲不正".into());}
   let scale=1.0_f64.min(f64::from(max)/f64::from(w)).min(f64::from(max)/f64::from(h));let tw=(f64::from(w)*scale).round().max(1.) as u32;let th=(f64::from(h)*scale).round().max(1.) as u32;
   if u64::from(tw)*u64::from(th)>25_000_000{return Err("TIFF出力上限".into());}
   let mut f=File::open(&self.path).map_err(|e|e.to_string())?;if f.metadata().map_err(|e|e.to_string())?.len()!=self.size{return Err("元TIFFサイズ変更".into());}
   let mut out=RgbaImage::new(tw,th);let row_bytes=u64::from(self.width)*u64::from(self.channels);
   let fmt=if self.channels==3{1}else if self.photo==0{3}else{2};
-  for j in 0..th{let sy=y+(((f64::from(j)+0.5)*f64::from(h)/f64::from(th)).floor() as u32).min(h-1);
+  for j in 0..th{if cancel(){return Err("読み込みをキャンセルしました".into());}let sy=y+(((f64::from(j)+0.5)*f64::from(h)/f64::from(th)).floor() as u32).min(h-1);
    let strip=sy/self.rows;let pos=u64::from(self.offsets[strip as usize])+u64::from(sy%self.rows)*row_bytes+u64::from(x)*u64::from(self.channels);
    let row=read(&mut f,self.size,pos,u64::from(w)*u64::from(self.channels))?;
    let i=j as usize*tw as usize*4;crate::bitmap::sample_row(&row,&mut out.as_mut()[i..i+tw as usize*4],w,self.channels,fmt).map_err(str::to_owned)?;
