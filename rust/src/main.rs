@@ -960,6 +960,23 @@ fn main(){
 
 #[cfg(test)]mod native_ui_tests{
  use super::*;
+ #[test]fn old_ui_settings_and_ribbon_roundtrip(){
+    let p:UiPreferences=serde_json::from_str(r#"{"font_size":16,"theme":"Light"}"#).unwrap();
+    assert!(p.tab==Tab::File&&!p.collapsed);assert_eq!(p.font_size,16.);
+    let p=UiPreferences{tab:Tab::Intercept,collapsed:true,..p};
+    let q:UiPreferences=serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
+    assert!(q.tab==Tab::Intercept&&q.collapsed);
+ }
+ #[test]fn cancel_invalidates_old_load_token(){
+    let mut a=App::new();let first=a.begin_load();a.cancel_load();
+    assert_ne!(a.load_epoch.load(Ordering::Relaxed),first);assert!(!a.loading);
+    let second=a.begin_load();assert_ne!(first,second);assert!(a.loading);
+    a.cancel_load();
+ }
+ #[test]fn regular_image_decode_cancelled_before_io(){
+    assert!(decode_regular("test.png".into(),vec![],&||true).is_err());
+ }
+
  #[test]fn percentage_is_integer_and_bounded(){
     assert_eq!(percent_value(1.),100);assert_eq!(percent_value(0.5),50);
     assert_eq!(percent_value(0.),0);assert_eq!(percent_value(0.456),46);
