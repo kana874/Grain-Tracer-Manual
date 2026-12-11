@@ -673,14 +673,7 @@ fn decode_regular(name:String,b:Vec<u8>,cancel:&impl Fn()->bool)->Result<(Projec
     let mut p=Project::new(name.clone(),format!("{:x}",Sha256::digest(&b)),w,h);p.source=json!({"name":name,"size":b.len(),"width":w,"height":h,"bitDepth":0,"fingerprint":workspace::fingerprint_bytes(&b,w,h,0)});
     Ok((p,im))
 }
-fn new_workbook(rows:&[Vec<String>],jpg:&[u8],size:[u32;2],stem:&str)->Result<Vec<u8>,String>{
-    let mut book=rust_xlsxwriter::Workbook::new();let ws=book.add_worksheet();ws.set_name("測定結果").map_err(|e|e.to_string())?;
-    let widths:Vec<f64>=if rows.first().is_some_and(|r|r.len()==17){vec![14.,18.,18.,18.,27.,18.,18.,20.,23.,23.,36.,20.,18.,32.,16.,20.,20.]}else{vec![16.,23.,18.,18.,27.,22.,24.,18.,18.,23.,23.,36.,18.,18.,24.,18.,22.,30.,20.,20.]};
-    for (i,w) in widths.into_iter().enumerate(){ws.set_column_width(i as u16,w).map_err(|e|e.to_string())?;}
-    ws.set_zoom(70);
-    let base=book.save_to_buffer().map_err(|e|e.to_string())?;
-    graintracer_rust::xlsx_append::append(&base,rows,jpg,size,stem)
-}
+fn new_workbook(rows:&[Vec<String>],jpg:&[u8],size:[u32;2],stem:&str)->Result<Vec<u8>,String>{graintracer_rust::xlsx_append::new_workbook(rows,jpg,size,stem)}
 fn raster_stroke(im:&mut RgbaImage,points:&[(f64,f64)],width:f64,c:[u8;4]){
     if points.is_empty(){return;}let(w,h)=im.dimensions();let r=width/2.;
     // Merge row intervals before compositing, so translucent joins are not overdrawn.
