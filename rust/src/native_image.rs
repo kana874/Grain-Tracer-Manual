@@ -13,6 +13,10 @@ impl BmpSource {
   Ok(Self{path:path.into(),header:bmp_header(&bytes,size)?})
  }
  pub fn region(&self,x:u32,y:u32,w:u32,h:u32,max:u32)->Result<RgbaImage,String>{
+  self.region_cancel(x,y,w,h,max,||false)
+ }
+ pub fn region_cancel(&self,x:u32,y:u32,w:u32,h:u32,max:u32,cancel:impl Fn()->bool)->Result<RgbaImage,String>{
+  if cancel(){return Err("読み込みをキャンセルしました".into());}
   let a=&self.header;
   if w==0||h==0||max==0||x>=a.width||y>=a.height||w>a.width-x||h>a.height-y{return Err("BMP範囲不正".into());}
   let scale=1.0_f64.min(f64::from(max)/f64::from(w)).min(f64::from(max)/f64::from(h));
@@ -22,7 +26,7 @@ impl BmpSource {
   let mut f=File::open(&self.path).map_err(|e|e.to_string())?;
   if f.metadata().map_err(|e|e.to_string())?.len()!=a.actual_file_size{return Err("元BMPのサイズが変更されました".into());}
   let mut row=vec![0u8;n as usize];let mut out=RgbaImage::new(tw,th);
-  for ty in 0..th{
+  for ty in 0..th{if cancel(){return Err("読み込みをキャンセルしました".into());}
    let sy=y+(((f64::from(ty)+0.5)*f64::from(h)/f64::from(th)).floor() as u32).min(h-1);
    let fy=if a.top_down{sy}else{a.height-1-sy};
    let offset=u64::from(a.pixel_offset)+u64::from(fy)*a.row_stride+u64::from(x)*u64::from(a.bytes_per_pixel);
